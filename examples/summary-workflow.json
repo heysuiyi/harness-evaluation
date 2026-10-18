@@ -1,0 +1,19 @@
+{
+  "nodes": [
+    {
+      "id": "clean",
+      "type": "script",
+      "operation": "clean_text"
+    },
+    {
+      "id": "generate",
+      "type": "agent",
+      "operation": "summary",
+      "prompt_id": "summary",
+      "input_from": "clean",
+      "max_attempts": 1
+    }
+  ],
+  "edges": [["clean", "generate"]],
+  "output_node": "generate"
+}

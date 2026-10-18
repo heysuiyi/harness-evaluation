@@ -1,0 +1,12 @@
+{
+  "name": "harness-evaluation",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/dev.ps1",
+    "start": "powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/start.ps1",
+    "build": "npm --prefix frontend run build && cargo build --manifest-path backend/Cargo.toml",
+    "test": "npm --prefix frontend run build && cargo test --manifest-path backend/Cargo.toml",
+    "test:e2e": "cargo build --manifest-path backend/Cargo.toml && node scripts/smoke.mjs"
+  }
+}

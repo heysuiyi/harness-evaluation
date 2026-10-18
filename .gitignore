@@ -1,0 +1,33 @@
+# Dependencies and generated output
+node_modules/
+frontend/dist/
+backend/target/
+target/
+*.tsbuildinfo
+
+# Local runtime data and credentials
+data/
+.credentials/
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+
+# Local agent state
+.mimocode-project-id
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

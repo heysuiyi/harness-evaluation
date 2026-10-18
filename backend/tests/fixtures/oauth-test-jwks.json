@@ -1,0 +1,12 @@
+{
+  "keys": [
+    {
+      "n": "4RR08p0wORHF8XBwVsRYVqYQu2omSsT-tCfhM0SW8MvdDylQfURdNO_ggD1zG-ATfvqOXtQWBpdq0oU0rIlRMK_yKQbf--NEMAOYuzgWYeXLCF-v9u-qzcSYYhxtbMSBFD7ZPrZUvjAGlo7v9diH2xu7naAfZpM3dzHYhVqnvHauv5cNlhpXgXiL3MkmPhImBZ-78v3gJ1_2fNwZBaWHw_T30frOK9rDlhKLbdy5ZjrJmVjG0ai5JZrsVCjBZnsrgpNaxWJ-tl95gpOBlEnm15SZNVr1DJl0axFVKZGk3DPeIrkLs5MPNz-C8XhSA_MF05jGMlDbi5ct5NypDUHIHQ",
+      "e": "AQAB",
+      "use": "sig",
+      "alg": "RS256",
+      "kid": "oauth-test-key",
+      "kty": "RSA"
+    }
+  ]
+}

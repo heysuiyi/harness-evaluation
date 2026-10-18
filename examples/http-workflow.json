@@ -1,0 +1,33 @@
+{
+  "nodes": [
+    {
+      "id": "create",
+      "type": "http",
+      "method": "POST",
+      "url": "http://127.0.0.1:8080/requests",
+      "headers": { "Content-Type": "application/json" },
+      "body": { "article": "{{sample.input.article}}" },
+      "timeout_ms": 30000
+    },
+    {
+      "id": "transform",
+      "type": "script",
+      "operation": "rhai",
+      "input_from": "create",
+      "code": "let article = sample.input.article; article.trim(); #{ request_id: input.body.id, text: article }"
+    },
+    {
+      "id": "update",
+      "type": "http",
+      "method": "PUT",
+      "url": "http://127.0.0.1:8080/requests/{{input.request_id}}",
+      "headers": { "Content-Type": "application/json" },
+      "input_from": "transform",
+      "body": "{{input}}",
+      "response_path": "body",
+      "timeout_ms": 30000
+    }
+  ],
+  "edges": [["create", "transform"], ["transform", "update"]],
+  "output_node": "update"
+}

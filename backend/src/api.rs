@@ -1,0 +1,625 @@
+use crate::validation::required;
+use crate::{AppError, AppState, Result, hash, id, now, validation};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{
+        IntoResponse, Response, Sse,
+        sse::{Event, KeepAlive},
+    },
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::Row;
+use std::{convert::Infallible, time::Duration};
+
+fn project(project: &str) -> Result<()> {
+    if project == "local" {
+        Ok(())
+    } else {
+        Err(AppError::missing())
+    }
+}
+fn summary(mut value: Value) -> Value {
+    if value["manifest"].is_object() {
+        value["sample_scope"] = value["manifest"]
+            .get("sample_scope")
+            .cloned()
+            .unwrap_or_else(|| json!("all"));
+        let nodes = value["manifest"]["workflow"]["nodes"].as_array();
+        value["prompt_optimizable"] = json!(
+            value["manifest"]["connector"]["accepts_prompt"] == true
+                && nodes.is_some_and(|nodes| nodes.iter().any(|n| n["type"] == "agent")
+                    && nodes.iter().all(|n| n["type"] != "http"))
+        );
+    }
+    for key in ["samples", "manifest", "metrics"] {
+        value.as_object_mut().unwrap().remove(key);
+    }
+    value
+}
+
+fn session_view(mut value: Value) -> Value {
+    for key in [
+        "frozen_manifest",
+        "execution_samples",
+        "test_samples",
+        "optimizer_connector",
+        "controller_token",
+    ] {
+        value.as_object_mut().unwrap().remove(key);
+    }
+    value
+}
+
+pub async fn health() -> Json<Value> {
+    Json(
+        json!({"status":"ok","version":env!("CARGO_PKG_VERSION"),"capabilities":{"automatic_candidate_generation":true,"model_scoring":true,"reevaluation":true,"automatic_activation":false,"replay":true,"private_http":true,"openai_oauth":true,"document_import":true,"http_workflow":true,"rhai_script":true}}),
+    )
+}
+
+fn oauth_response(value: Value) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+}
+
+pub async fn oauth_status(State(s): State<AppState>) -> Response {
+    oauth_response(s.oauth.status().await)
+}
+
+pub async fn oauth_login(State(s): State<AppState>, Json(_body): Json<Value>) -> Result<Response> {
+    Ok(oauth_response(s.oauth.start_login().await?))
+}
+
+pub async fn oauth_cancel(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+    Json(_body): Json<Value>,
+) -> Result<Response> {
+    Ok(oauth_response(s.oauth.cancel_login(&key).await?))
+}
+
+pub async fn oauth_logout(State(s): State<AppState>, Json(_body): Json<Value>) -> Result<Response> {
+    Ok(oauth_response(s.oauth.logout().await?))
+}
+
+#[derive(Deserialize)]
+pub struct ModelQuery {
+    account_id: String,
+}
+
+pub async fn oauth_models(
+    State(s): State<AppState>,
+    Query(query): Query<ModelQuery>,
+) -> Result<Response> {
+    Ok(oauth_response(s.openai_models(&query.account_id).await?))
+}
+pub async fn projects(State(s): State<AppState>) -> Result<Json<Vec<Value>>> {
+    Ok(Json(s.list("project").await?))
+}
+pub async fn overview(State(s): State<AppState>, Path(p): Path<String>) -> Result<Json<Value>> {
+    project(&p)?;
+    let datasets = s.list("dataset").await?;
+    let runs = all_runs(&s).await?;
+    let prompts = s.list("prompt").await?;
+    Ok(Json(
+        json!({"dataset_count":datasets.len(),"sample_count":datasets.iter().map(|d|d["sample_count"].as_u64().unwrap_or(0)).sum::<u64>(),"run_count":runs.len(),"active_runs":runs.iter().filter(|r|!crate::runner::terminal(r["status"].as_str().unwrap_or(""))).count(),"prompt_count":prompts.len(),"latest_score":runs.iter().find(|r|r["status"]=="completed").map(|r|r["score"].clone()).unwrap_or(Value::Null),"recent_runs":runs.into_iter().take(8).map(summary).collect::<Vec<_>>()}),
+    ))
+}
+pub async fn datasets(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+) -> Result<Json<Vec<Value>>> {
+    project(&p)?;
+    Ok(Json(
+        s.list("dataset").await?.into_iter().map(summary).collect(),
+    ))
+}
+pub async fn import_dataset(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    project(&p)?;
+    let name = required(&body, "name")?.to_owned();
+    let samples = if body.get("documents").is_some() {
+        if body.get("jsonl").is_some() || body.get("field_mapping").is_some() {
+            return Err(AppError::bad("mixed_import", "文档与 JSONL 不能同时导入"));
+        }
+        tokio::task::spawn_blocking(move || crate::document_import::import_documents(&body))
+            .await
+            .map_err(|_| AppError::bad("document_parse", "文档解析失败"))??
+    } else {
+        validation::import_samples(required(&body, "jsonl")?, &body["field_mapping"])?
+    };
+    let value = json!({"id":id(),"name":name,"sample_count":samples.len(),"samples":samples,"created_at":now()});
+    s.put("dataset", &value).await?;
+    Ok((StatusCode::CREATED, Json(summary(value))))
+}
+pub async fn dataset(State(s): State<AppState>, Path(key): Path<String>) -> Result<Json<Value>> {
+    let mut value = s.entity("dataset", &key).await?;
+    value["snapshots"] = json!(
+        s.list("snapshot")
+            .await?
+            .into_iter()
+            .filter(|v| v["dataset_id"] == key)
+            .map(summary)
+            .collect::<Vec<_>>()
+    );
+    Ok(Json(value))
+}
+pub async fn snapshot(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let dataset = s.entity("dataset", &key).await?;
+    let value = json!({"id":id(),"dataset_id":key,"sample_count":dataset["sample_count"],"hash":hash(&dataset["samples"]),"samples":dataset["samples"],"created_at":now()});
+    s.put("snapshot", &value).await?;
+    Ok((StatusCode::CREATED, Json(summary(value))))
+}
+
+async fn prompt_detail(s: &AppState, key: &str) -> Result<Value> {
+    let mut value = s.entity("prompt", key).await?;
+    let mut versions: Vec<_> = s
+        .list("prompt_version")
+        .await?
+        .into_iter()
+        .filter(|v| v["prompt_id"] == key)
+        .collect();
+    versions.sort_by_key(|v| std::cmp::Reverse(v["number"].as_u64().unwrap_or(0)));
+    value["versions"] = json!(versions);
+    let rows =
+        sqlx::query("SELECT body FROM activations WHERE prompt_id=? ORDER BY created_at DESC")
+            .bind(key)
+            .fetch_all(&s.db)
+            .await?;
+    value["activations"] = json!(
+        rows.into_iter()
+            .map(|r| serde_json::from_str::<Value>(r.get("body")).unwrap())
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+pub async fn prompts(State(s): State<AppState>, Path(p): Path<String>) -> Result<Json<Vec<Value>>> {
+    project(&p)?;
+    let mut values = Vec::new();
+    for prompt in s.list("prompt").await? {
+        values.push(prompt_detail(&s, prompt["id"].as_str().unwrap()).await?);
+    }
+    Ok(Json(values))
+}
+pub async fn prompt_version(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(s.create_prompt_version(&key, &body, "manual").await?),
+    ))
+}
+pub async fn activate(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    let target = required(&body, "version_id")?;
+    let expected = required(&body, "expected_current_version_id")?;
+    let reason = required(&body, "reason")?;
+    if s.entity("prompt_version", target).await?["prompt_id"] != key {
+        return Err(AppError::bad("version_mismatch", "版本不属于当前提示词"));
+    }
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
+    let current = sqlx::query("SELECT body FROM entities WHERE kind='prompt' AND id=?")
+        .bind(&key)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(AppError::missing)?;
+    let mut prompt: Value = serde_json::from_str(current.get("body")).unwrap();
+    if prompt["current_version_id"] != expected {
+        return Err(AppError::conflict(
+            "activation_conflict",
+            "当前版本已改变，请重新读取后比较",
+        ));
+    }
+    prompt["current_version_id"] = json!(target);
+    let activation = json!({"id":id(),"prompt_id":key,"from_version":expected,"to_version":target,"reason":reason,"actor":"local_user","created_at":now()});
+    sqlx::query("UPDATE entities SET body=? WHERE kind='prompt' AND id=? AND json_extract(body,'$.current_version_id')=?").bind(prompt.to_string()).bind(&key).bind(expected).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO activations(id,prompt_id,body,created_at) VALUES(?,?,?,?)")
+        .bind(activation["id"].as_str())
+        .bind(&key)
+        .bind(activation.to_string())
+        .bind(now())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(prompt_detail(&s, &key).await?))
+}
+
+pub async fn test_http_request(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    project(&p)?;
+    Ok(Json(s.test_http_request(body).await?))
+}
+
+pub async fn workflows(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+) -> Result<Json<Vec<Value>>> {
+    project(&p)?;
+    let mut values = s.list("workflow").await?;
+    let versions = s.list("workflow_version").await?;
+    for value in &mut values {
+        let mut owned: Vec<_> = versions
+            .iter()
+            .filter(|v| v["workflow_id"] == value["id"])
+            .cloned()
+            .collect();
+        owned.sort_by_key(|v| std::cmp::Reverse(v["number"].as_u64().unwrap_or(0)));
+        value["versions"] = json!(owned);
+    }
+    Ok(Json(values))
+}
+pub async fn workflow_version(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    s.entity("workflow", &key).await?;
+    let output = validate_workflow_body(&s, &body).await?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
+    let number=sqlx::query_scalar::<_,i64>("SELECT COALESCE(MAX(json_extract(body,'$.number')),0)+1 FROM entities WHERE kind='workflow_version' AND json_extract(body,'$.workflow_id')=?").bind(&key).fetch_one(&mut *tx).await?;
+    let value = json!({"id":id(),"number":number,"workflow_id":key,"nodes":body["nodes"],"edges":body["edges"],"output_node":output,"hash":hash(&body),"created_at":now()});
+    sqlx::query("INSERT INTO entities(id,kind,body,created_at) VALUES(?,'workflow_version',?,?)")
+        .bind(value["id"].as_str())
+        .bind(value.to_string())
+        .bind(now())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(value)))
+}
+
+async fn validate_workflow_body<'a>(s: &AppState, body: &'a Value) -> Result<&'a str> {
+    let output = required(body, "output_node")?;
+    validation::workflow(&body["nodes"], &body["edges"], output)?;
+    for node in body["nodes"].as_array().unwrap() {
+        if let Some(prompt) = node["prompt_id"].as_str() {
+            s.entity("prompt", prompt).await?;
+        }
+    }
+    Ok(output)
+}
+
+pub async fn create_workflow(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    project(&p)?;
+    let name = required(&body, "name")?;
+    if name.len() > 200 {
+        return Err(AppError::bad("invalid_name", "工作流名称不能超过 200 字节"));
+    }
+    let output = validate_workflow_body(&s, &body).await?;
+    let config = json!({"nodes":body["nodes"],"edges":body["edges"],"output_node":output});
+    let mut workflow = json!({"id":id(),"name":name,"created_at":now()});
+    let version = json!({"id":id(),"number":1,"workflow_id":workflow["id"],"nodes":config["nodes"],"edges":config["edges"],"output_node":output,"hash":hash(&config),"created_at":now()});
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
+    for (kind, value) in [("workflow", &workflow), ("workflow_version", &version)] {
+        sqlx::query("INSERT INTO entities(id,kind,body,created_at) VALUES(?,?,?,?)")
+            .bind(value["id"].as_str())
+            .bind(kind)
+            .bind(value.to_string())
+            .bind(value["created_at"].as_str())
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    workflow["versions"] = json!([version]);
+    Ok((StatusCode::CREATED, Json(workflow)))
+}
+pub async fn connectors(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+) -> Result<Json<Vec<Value>>> {
+    project(&p)?;
+    Ok(Json(s.list("connector").await?))
+}
+pub async fn connector(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    project(&p)?;
+    if body["type"] == "openai_oauth" {
+        let name = required(&body, "name")?;
+        let model = required(&body, "model")?;
+        let account_id = required(&body, "account_id")?;
+        if name.len() > 200
+            || model.len() > 200
+            || !model
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'))
+        {
+            return Err(AppError::bad(
+                "invalid_model_connector",
+                "名称或模型标识无效",
+            ));
+        }
+        if [
+            "endpoint",
+            "secret_env",
+            "access_token",
+            "refresh_token",
+            "id_token",
+            "api_key",
+        ]
+        .iter()
+        .any(|key| body.get(*key).is_some())
+        {
+            return Err(AppError::bad(
+                "unexpected_oauth_credentials",
+                "OAuth 连接器不接受端点或凭证字段",
+            ));
+        }
+        let timeout = body
+            .get("timeout_ms")
+            .map(Value::as_u64)
+            .unwrap_or(Some(120_000))
+            .filter(|n| (100..=120_000).contains(n))
+            .ok_or_else(|| AppError::bad("invalid_timeout", "timeout_ms 范围为 100–120000"))?;
+        let value = json!({"id":id(),"version_id":id(),"name":name,"type":"openai_oauth","account_id":account_id,"model":model,"timeout_ms":timeout,"accepts_prompt":true,"created_at":now()});
+        s.check_connector_account(&value).await?;
+        s.put("connector", &value).await?;
+        return Ok((StatusCode::CREATED, Json(value)));
+    }
+    if body["type"] != "private_http" {
+        return Err(AppError::bad(
+            "connector_type",
+            "仅支持新增 private_http 或 openai_oauth 连接器",
+        ));
+    }
+    let endpoint = required(&body, "endpoint")?;
+    let name = required(&body, "name")?;
+    let url = reqwest::Url::parse(endpoint)
+        .map_err(|_| AppError::bad("invalid_endpoint", "endpoint 须为 HTTP(S) URL"))?;
+    if !["http", "https"].contains(&url.scheme())
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.query().is_some()
+    {
+        return Err(AppError::bad(
+            "invalid_endpoint",
+            "URL 不得包含凭证、查询参数或片段",
+        ));
+    }
+    let response_path = body["response_path"].as_str().unwrap_or("output");
+    if !response_path
+        .split('.')
+        .all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    {
+        return Err(AppError::bad(
+            "invalid_response_path",
+            "response_path 仅支持点分字段访问",
+        ));
+    }
+    let timeout = body["timeout_ms"].as_u64().unwrap_or(30_000);
+    if !(100..=120_000).contains(&timeout) {
+        return Err(AppError::bad(
+            "invalid_timeout",
+            "timeout_ms 范围为 100–120000",
+        ));
+    }
+    let secret = body.get("secret_env").cloned().unwrap_or(Value::Null);
+    if secret
+        .as_str()
+        .is_some_and(|s| s.is_empty() || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    {
+        return Err(AppError::bad(
+            "invalid_secret_ref",
+            "secret_env 仅支持环境变量名称",
+        ));
+    }
+    let value = json!({"id":id(),"version_id":id(),"name":name,"type":"private_http","endpoint":endpoint,"response_path":response_path,"secret_env":secret,"timeout_ms":timeout,"accepts_prompt":true,"created_at":now()});
+    s.put("connector", &value).await?;
+    Ok((StatusCode::CREATED, Json(value)))
+}
+
+async fn all_runs(s: &AppState) -> Result<Vec<Value>> {
+    Ok(
+        sqlx::query("SELECT body FROM runs ORDER BY created_at DESC")
+            .fetch_all(&s.db)
+            .await?
+            .into_iter()
+            .map(|r| serde_json::from_str(r.get("body")).unwrap())
+            .collect(),
+    )
+}
+pub async fn runs(State(s): State<AppState>, Path(p): Path<String>) -> Result<Json<Vec<Value>>> {
+    project(&p)?;
+    Ok(Json(all_runs(&s).await?.into_iter().map(summary).collect()))
+}
+pub async fn create_run(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    project(&p)?;
+    let key = headers.get("Idempotency-Key").and_then(|h| h.to_str().ok());
+    let value = s.new_run(body, key, None).await?;
+    Ok((StatusCode::ACCEPTED, Json(summary(value))))
+}
+pub async fn run(State(s): State<AppState>, Path(key): Path<String>) -> Result<Json<Value>> {
+    Ok(Json(s.run(&key).await?))
+}
+pub async fn cancel_run(State(s): State<AppState>, Path(key): Path<String>) -> Result<Json<Value>> {
+    Ok(Json(summary(s.request_cancel(&key).await?)))
+}
+pub async fn report(State(s): State<AppState>, Path(key): Path<String>) -> Result<Response> {
+    let run = s.run(&key).await?;
+    Ok((
+        [(
+            "content-disposition",
+            format!("attachment; filename=\"report-{key}.json\""),
+        )],
+        Json(run),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct Cursor {
+    cursor: Option<i64>,
+}
+pub async fn events(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+    Query(query): Query<Cursor>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse> {
+    s.run(&key).await?;
+    let mut cursor = headers
+        .get("Last-Event-ID")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.parse().ok())
+        .or(query.cursor)
+        .unwrap_or(0);
+    if cursor < 0 {
+        return Err(AppError::bad("invalid_cursor", "事件游标不能小于0"));
+    }
+    let maximum =
+        sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(id),0) FROM events WHERE run_id=?")
+            .bind(&key)
+            .fetch_one(&s.db)
+            .await?;
+    if cursor > maximum {
+        return Err(AppError::conflict(
+            "cursor_reset",
+            "游标超出当前事件范围，请重新读取运行快照",
+        ));
+    }
+    let stream = async_stream::stream! {
+        loop {
+            let notified=s.wake.notified();
+            let rows=sqlx::query("SELECT id,payload FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT 100").bind(&key).bind(cursor).fetch_all(&s.db).await;
+            match rows {
+                Ok(rows)=>{ let count=rows.len();for row in rows { cursor=row.get("id");yield Ok::<Event,Infallible>(Event::default().event("run").id(cursor.to_string()).data(row.get::<String,_>("payload"))); }if count==100 { continue; } },
+                Err(_)=>break,
+            }
+            if let Ok(run)=s.run(&key).await { if crate::runner::terminal(run["status"].as_str().unwrap_or("")) && cursor>=run["event_cursor"].as_i64().unwrap_or(0) {break;} }
+            tokio::select! { _=notified=>{}, _=tokio::time::sleep(Duration::from_secs(2))=>{} }
+        }
+    };
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))))
+}
+
+pub async fn sessions(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+) -> Result<Json<Vec<Value>>> {
+    project(&p)?;
+    Ok(Json(
+        s.list("session")
+            .await?
+            .into_iter()
+            .map(session_view)
+            .collect(),
+    ))
+}
+pub async fn session(State(s): State<AppState>, Path(key): Path<String>) -> Result<Json<Value>> {
+    Ok(Json(session_view(s.entity("session", &key).await?)))
+}
+pub async fn create_session(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    project(&p)?;
+    let value = s
+        .new_session(
+            body,
+            headers.get("Idempotency-Key").and_then(|h| h.to_str().ok()),
+        )
+        .await?;
+    Ok((StatusCode::ACCEPTED, Json(session_view(value))))
+}
+pub async fn cancel_session(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(session_view(
+        s.cancel_optimization_session(&key).await?,
+    )))
+}
+
+pub async fn evaluation_suites(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+) -> Result<Json<Vec<Value>>> {
+    project(&p)?;
+    Ok(Json(s.list("evaluation_suite").await?))
+}
+
+pub async fn create_evaluation_suite(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    project(&p)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(s.create_evaluation_suite(body).await?),
+    ))
+}
+
+pub async fn evaluations(
+    State(s): State<AppState>,
+    Path(run_id): Path<String>,
+) -> Result<Json<Vec<Value>>> {
+    s.run(&run_id).await?;
+    Ok(Json(
+        s.list("evaluation")
+            .await?
+            .into_iter()
+            .filter(|item| item["source_run_id"] == run_id)
+            .map(summary)
+            .collect(),
+    ))
+}
+
+pub async fn create_evaluation(
+    State(s): State<AppState>,
+    Path(run_id): Path<String>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    if let Some(key) = headers.get("Idempotency-Key").and_then(|v| v.to_str().ok()) {
+        if !body.is_object() {
+            return Err(AppError::bad("invalid_request", "重评配置须为对象"));
+        }
+        body["_idempotency_key"] = json!(key);
+    }
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(s.start_reevaluation(&run_id, body).await?),
+    ))
+}
+
+pub async fn evaluation(State(s): State<AppState>, Path(key): Path<String>) -> Result<Json<Value>> {
+    Ok(Json(s.entity("evaluation", &key).await?))
+}
+
+pub async fn cancel_evaluation(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(s.cancel_evaluation(&key).await?))
+}

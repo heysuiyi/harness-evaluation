@@ -1,0 +1,232 @@
+import { useState } from "react";
+import { Plus, RefreshCw } from "lucide-react";
+import {
+  dateTime,
+  message,
+  post,
+  projectPath,
+  shortId,
+  stringify,
+} from "../api/client";
+import type { Connector, EvaluationSuite } from "../api/types";
+import { useResource } from "../api/useResource";
+import {
+  Empty,
+  ErrorNotice,
+  Field,
+  Loading,
+  Modal,
+  PageHeader,
+  Panel,
+} from "../components/ui";
+
+const initialConfig = stringify({
+  weights: { nonempty: 0.2, length: 0.3, keyword_coverage: 0.5 },
+  length_min: 100,
+  length_max: 1000,
+});
+
+export function EvaluationsPage() {
+  const suites = useResource<EvaluationSuite[]>(
+    `${projectPath}/evaluation-suites`,
+    [],
+  );
+  const [create, setCreate] = useState(false);
+  const [selected, setSelected] = useState<EvaluationSuite | null>(null);
+  return (
+    <>
+      <PageHeader title="评估">
+        <button
+          className="button icon-only"
+          aria-label="刷新评估套件"
+          onClick={() => void suites.refresh()}
+        >
+          <RefreshCw size={15} />
+        </button>
+        <button className="button primary" onClick={() => setCreate(true)}>
+          <Plus size={16} />
+          新建套件
+        </button>
+      </PageHeader>
+      <ErrorNotice>{suites.error}</ErrorNotice>
+      <Panel
+        title="评估套件"
+        action={<span className="count">{suites.data.length}</span>}
+      >
+        {suites.loading ? (
+          <Loading />
+        ) : suites.data.length ? (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>套件</th>
+                  <th>版本</th>
+                  <th>评分器</th>
+                  <th>字数范围</th>
+                  <th>哈希</th>
+                  <th>创建时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {suites.data.map((suite) => (
+                  <tr
+                    key={suite.id}
+                    className="clickable-row"
+                    onClick={() => setSelected(suite)}
+                  >
+                    <td>
+                      <button
+                        className="text-button strong"
+                        onClick={() => setSelected(suite)}
+                      >
+                        {suite.name}
+                      </button>
+                    </td>
+                    <td className="mono">v{suite.version}</td>
+                    <td>
+                      {suite.judge ? suite.judge.connector.name : "内置规则"}
+                    </td>
+                    <td className="mono">{suite.length_range.join("–")}</td>
+                    <td className="mono muted">{shortId(suite.hash)}</td>
+                    <td className="muted">{dateTime(suite.created_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <Empty>暂无评估套件</Empty>
+        )}
+      </Panel>
+      {create && (
+        <CreateSuiteModal
+          onClose={() => setCreate(false)}
+          onCreated={async () => {
+            setCreate(false);
+            await suites.refresh();
+          }}
+        />
+      )}
+      {selected && (
+        <Modal title={selected.name} onClose={() => setSelected(null)} wide>
+          <div className="modal-body">
+            <pre className="json-view">{stringify(selected)}</pre>
+          </div>
+          <div className="modal-footer">
+            <span />
+            <button className="button" onClick={() => setSelected(null)}>
+              关闭
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function CreateSuiteModal({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: () => Promise<void>;
+}) {
+  const connectors = useResource<Connector[]>(`${projectPath}/connectors`, []);
+  const [scorer, setScorer] = useState("");
+  const [name, setName] = useState("");
+  const [config, setConfig] = useState(initialConfig);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setError("");
+    setBusy(true);
+    try {
+      const parsed = JSON.parse(config) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+        throw new Error("配置必须为 JSON 对象");
+      await post<EvaluationSuite>(`${projectPath}/evaluation-suites`, {
+        ...parsed,
+        name,
+      });
+      await onCreated();
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal title="新建评估套件" onClose={onClose} wide>
+      <form onSubmit={(event) => void submit(event)}>
+        <div className="modal-body">
+          <ErrorNotice>{error || connectors.error}</ErrorNotice>
+          <Field label="名称">
+            <input
+              required
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </Field>
+          <Field label="评分器">
+            <select
+              value={scorer}
+              onChange={(event) => {
+                const id = event.target.value;
+                setScorer(id);
+                setConfig(
+                  id
+                    ? stringify({
+                        weights: { model_score: 1 },
+                        length_min: 100,
+                        length_max: 1000,
+                        judge: {
+                          connector_id: id,
+                          prompt: "",
+                          score_min: 1,
+                          score_max: 5,
+                        },
+                      })
+                    : initialConfig,
+                );
+              }}
+            >
+              <option value="">内置规则</option>
+              {connectors.data
+                .filter((connector) =>
+                  ["private_http", "openai_oauth"].includes(connector.type),
+                )
+                .map((connector) => (
+                  <option key={connector.id} value={connector.id}>
+                    {connector.name}
+                  </option>
+                ))}
+            </select>
+          </Field>
+          <Field label="配置 JSON">
+            <textarea
+              required
+              rows={16}
+              className="code-editor"
+              value={config}
+              onChange={(event) => setConfig(event.target.value)}
+              spellCheck={false}
+            />
+          </Field>
+        </div>
+        <div className="modal-footer">
+          <span />
+          <div>
+            <button className="button" type="button" onClick={onClose}>
+              取消
+            </button>
+            <button className="button primary" disabled={busy || !name.trim()}>
+              {busy ? "创建中" : "创建套件"}
+            </button>
+          </div>
+        </div>
+      </form>
+    </Modal>
+  );
+}
