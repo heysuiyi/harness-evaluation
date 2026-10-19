@@ -399,12 +399,3 @@ export interface OptimizationPreview {
   test_repeats: number;
   warnings: string[];
 }
-export interface Overview {
-  dataset_count: number;
-  sample_count: number;
-  run_count: number;
-  active_runs: number;
-  prompt_count: number;
-  latest_score: number | null;
-  recent_runs: Run[];
-}

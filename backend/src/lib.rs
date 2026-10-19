@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 mod api;
 mod connectors;
+mod data_workspace;
 mod document_import;
 mod evaluation;
 mod oauth;
@@ -274,6 +275,10 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
         .route("/openai/models", get(api::oauth_models))
         .route("/projects", get(api::projects))
         .route("/projects/{project}/overview", get(api::overview))
+        .route(
+            "/projects/{project}/workspace",
+            get(data_workspace::workspace).post(data_workspace::save_workspace),
+        )
         .route("/projects/{project}/datasets", get(api::datasets))
         .route(
             "/projects/{project}/dataset-imports",
@@ -281,7 +286,19 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
         )
         .route("/datasets/{id}", get(api::dataset))
         .route("/datasets/{id}/snapshots", post(api::snapshot))
-        .route("/projects/{project}/prompts", get(api::prompts))
+        .route(
+            "/datasets/{id}/imports",
+            post(data_workspace::append_inputs),
+        )
+        .route(
+            "/datasets/{id}/references",
+            post(data_workspace::pair_references),
+        )
+        .route("/datasets/{id}/prepare", post(data_workspace::prepare))
+        .route(
+            "/projects/{project}/prompts",
+            get(api::prompts).post(api::create_prompt),
+        )
         .route("/prompts/{id}/versions", post(api::prompt_version))
         .route("/prompts/{id}/activations", post(api::activate))
         .route(

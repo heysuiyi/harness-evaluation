@@ -123,22 +123,16 @@ pub async fn import_dataset(
 ) -> Result<(StatusCode, Json<Value>)> {
     project(&p)?;
     let name = required(&body, "name")?.to_owned();
-    let samples = if body.get("documents").is_some() {
-        if body.get("jsonl").is_some() || body.get("field_mapping").is_some() {
-            return Err(AppError::bad("mixed_import", "文档与 JSONL 不能同时导入"));
-        }
-        tokio::task::spawn_blocking(move || crate::document_import::import_documents(&body))
-            .await
-            .map_err(|_| AppError::bad("document_parse", "文档解析失败"))??
-    } else {
-        validation::import_samples(required(&body, "jsonl")?, &body["field_mapping"])?
-    };
-    let value = json!({"id":id(),"name":name,"sample_count":samples.len(),"samples":samples,"created_at":now()});
+    let samples = crate::data_workspace::parse_inputs(body).await?;
+    let value = json!({"id":id(),"name":name,"revision":1,"sample_count":samples.len(),"samples":samples,"created_at":now()});
     s.put("dataset", &value).await?;
     Ok((StatusCode::CREATED, Json(summary(value))))
 }
 pub async fn dataset(State(s): State<AppState>, Path(key): Path<String>) -> Result<Json<Value>> {
     let mut value = s.entity("dataset", &key).await?;
+    if value.get("revision").is_none() {
+        value["revision"] = json!(0);
+    }
     value["snapshots"] = json!(
         s.list("snapshot")
             .await?
@@ -188,6 +182,14 @@ pub async fn prompts(State(s): State<AppState>, Path(p): Path<String>) -> Result
         values.push(prompt_detail(&s, prompt["id"].as_str().unwrap()).await?);
     }
     Ok(Json(values))
+}
+pub async fn create_prompt(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    project(&p)?;
+    Ok((StatusCode::CREATED, Json(s.create_prompt(&body).await?)))
 }
 pub async fn prompt_version(
     State(s): State<AppState>,

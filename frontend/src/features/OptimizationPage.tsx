@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, FlaskConical, Plus, Square } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
-import { CreateOptimizationTask, operatorNames } from "./CreateOptimizationTask";
+import { ArrowUpRight, FlaskConical, Square } from "lucide-react";
+import { Link } from "react-router-dom";
+import { operatorNames, stageNames } from "./workspace/optimizationLabels";
 import { OptimizationTaskDetails } from "./OptimizationTaskDetails";
 import {
   api,
@@ -27,36 +27,12 @@ import {
   StatusBadge,
 } from "../components/ui";
 
-const stageNames: Record<string, string> = {
-  profiling: "数据量化",
-  rubric_ready: "评估就绪",
-  initializing: "初始化提示词",
-  baselining: "建立基线",
-  proposing: "生成候选",
-  screening: "筛选候选",
-  validating: "验证候选",
-  deciding: "比较决策",
-  final_test: "独立测试",
-  final_testing: "独立测试",
-  completed: "已完成",
-  stopped: "已停止",
-};
-
 export function OptimizationPage() {
   const sessions = useResource<Optimization[]>(
     `${projectPath}/optimization-sessions`,
     [],
   );
   const [create, setCreate] = useState(false);
-  const [params, setParams] = useSearchParams();
-  const createTask = params.get("create") === "1";
-  function setCreateTask(open: boolean) {
-    setParams((previous) => {
-      if (open) previous.set("create", "1");
-      else previous.delete("create");
-      return previous;
-    });
-  }
   const [selectedId, setSelectedId] = useState("");
   const selected = sessions.data.find((item) => item.id === selectedId);
   const [error, setError] = useState("");
@@ -83,7 +59,7 @@ export function OptimizationPage() {
     }
   }
   async function resume() {
-    if (!selected || selected.status !== "waiting_auth") return;
+    if (!selected || selected.status !== "waiting_auth" || (selected as Optimization & { resume_policy?: string }).resume_policy !== "preflight_only") return;
     setBusy(true);
     setError("");
     try {
@@ -100,14 +76,11 @@ export function OptimizationPage() {
   }
   return (
     <>
-      <PageHeader title="优化任务">
+      <PageHeader title="实验记录">
         <button className="button" onClick={() => setCreate(true)}>
           从运行创建
         </button>
-        <button className="button primary" onClick={() => setCreateTask(true)}>
-          <Plus size={16} />
-          新建任务
-        </button>
+        <Link className="button primary" to="/datasets">准备新实验</Link>
       </PageHeader>
       <ErrorNotice>{sessions.error || error}</ErrorNotice>
       <Panel
@@ -197,16 +170,6 @@ export function OptimizationPage() {
           <Empty>暂无优化任务</Empty>
         )}
       </Panel>
-      {createTask && (
-        <CreateOptimizationTask
-          onClose={() => setCreateTask(false)}
-          onCreated={async (session) => {
-            setCreateTask(false);
-            await sessions.refresh();
-            setSelectedId(session.id);
-          }}
-        />
-      )}
       {create && (
         <CreateOptimizationModal
           onClose={() => setCreate(false)}
@@ -441,8 +404,8 @@ export function OptimizationPage() {
           <div className="modal-footer">
             <span />
             <div>
-              {selected.entry_mode === "task" && selected.status === "waiting_auth" && <>
-                <Link className="button" to="/connectors">模型授权</Link>
+              {selected.entry_mode === "task" && selected.status === "waiting_auth" && (selected as Optimization & { resume_policy?: string }).resume_policy === "preflight_only" && <>
+                <Link className="button" to="/settings/models">模型授权</Link>
                 <button className="button primary" disabled={busy || selected.revision === undefined || !selected.preparation_hash} onClick={() => void resume()}>{busy ? "恢复中" : "恢复任务"}</button>
               </>}
               {(activeStatuses.includes(selected.status) || ["waiting_auth", "waiting_review"].includes(selected.status)) && (

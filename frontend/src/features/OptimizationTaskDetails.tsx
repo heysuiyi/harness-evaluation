@@ -6,7 +6,7 @@ import { useResource } from "../api/useResource";
 import { ErrorNotice, Loading, StatusBadge } from "../components/ui";
 import { MetricTable } from "../components/MetricTable";
 import { JudgeEvidence } from "../components/JudgeEvidence";
-import { operatorNames } from "./CreateOptimizationTask";
+import { operatorNames } from "./workspace/optimizationLabels";
 
 const featureNames: Record<string, string> = {
   input_bytes: "输入字节",

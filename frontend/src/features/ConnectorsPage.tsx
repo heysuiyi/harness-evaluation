@@ -26,7 +26,7 @@ const connectorTypeNames = {
   openai_oauth: "OpenAI OAuth",
 };
 
-export function ConnectorsPage() {
+export function ConnectorsPage({ onChanged }: { onChanged?: () => Promise<void> }) {
   const connectors = useResource<Connector[]>(`${projectPath}/connectors`, []);
   const oauth = useResource<OpenAiOAuthState | null>("/openai/oauth", null);
   const [authorization, setAuthorization] = useState<OpenAiOAuthLogin | null>(null);
@@ -327,6 +327,7 @@ export function ConnectorsPage() {
           onCreated={async () => {
             setOpen(false);
             await connectors.refresh();
+            await onChanged?.();
           }}
         />
       )}

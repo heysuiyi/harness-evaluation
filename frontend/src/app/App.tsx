@@ -1,125 +1,118 @@
-import {
-  Activity,
-  Database,
-  FlaskConical,
-  GitBranch,
-  LayoutDashboard,
-  ListVideo,
-  Network,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Settings2,
-  TextCursorInput,
-  ClipboardCheck,
-} from "lucide-react";
-import { NavLink, Route, Routes, useLocation } from "react-router-dom";
-import { useState } from "react";
-import { OverviewPage } from "../features/OverviewPage";
+import { Activity, AlertCircle, Check, ChevronRight, FolderOpen, Settings2 } from "lucide-react";
+import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { useEffect } from "react";
 import { DatasetsPage } from "../features/DatasetsPage";
-import { WorkflowsPage } from "../features/WorkflowsPage";
-import { RunsPage, RunDetailPage } from "../features/RunsPage";
-import { PromptsPage } from "../features/PromptsPage";
-import { OptimizationPage } from "../features/OptimizationPage";
-import { ConnectorsPage } from "../features/ConnectorsPage";
-import { EvaluationsPage } from "../features/EvaluationsPage";
+import { RunDetailPage } from "../features/RunsPage";
+import { TaskDefinitionPage, TaskExecutionPage, ResultsPage } from "../features/workspace/TaskWorkspacePages";
+import { WorkspaceSettingsPage } from "../features/workspace/WorkspaceSettingsPage";
+import { WorkspaceProvider, useWorkspace } from "../features/workspace/WorkspaceContext";
+import { stageNames } from "../features/workspace/optimizationLabels";
+import { sessionMatchesDraft } from "../features/workspace/workspaceState";
+import { downloadJson } from "../api/client";
+import { Loading, statusName } from "../components/ui";
+import "./workspace-shell.css";
 
-const navigation = [
-  { to: "/", title: "概览", icon: LayoutDashboard },
-  { to: "/optimization", title: "优化任务", icon: FlaskConical },
-  { to: "/datasets", title: "数据集", icon: Database },
-  { to: "/workflows", title: "工作流", icon: GitBranch },
-  { to: "/runs", title: "运行", icon: ListVideo },
-  { to: "/evaluations", title: "评估", icon: ClipboardCheck },
-  { to: "/prompts", title: "提示词", icon: TextCursorInput },
-  { to: "/connectors", title: "模型", icon: Network },
+const steps = [
+  { to: "/datasets", title: "数据准备" },
+  { to: "/task", title: "目标与标准" },
+  { to: "/optimization", title: "优化" },
+  { to: "/results", title: "结果复核" },
 ];
-
 export function App() {
-  const [collapsed, setCollapsed] = useState(false);
+  return <WorkspaceProvider><ProjectWorkspace /></WorkspaceProvider>;
+}
+function LegacyRedirect({ path }: { path: string }) {
   const location = useLocation();
-  const current = navigation.find((item) =>
-    item.to === "/"
-      ? location.pathname === "/"
-      : location.pathname.startsWith(item.to),
-  );
-  return (
-    <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}>
-      <aside className="sidebar">
-        <NavLink className="brand" to="/">
-          <span className="brand-mark">
-            <Activity size={21} strokeWidth={2.5} />
-          </span>
-          <span>
-            harness<span className="brand-dot">.</span>
-          </span>
-        </NavLink>
-        <div className="project-switch">
-          <span className="project-avatar">L</span>
-          <strong>本地项目</strong>
-        </div>
-        <nav aria-label="主导航">
-          {navigation.map(({ to, title, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === "/"}
-              title={title}
-              className={({ isActive }) =>
-                `nav-item ${isActive ? "active" : ""}`
-              }
-            >
-              <Icon size={18} />
-              <span>{title}</span>
-            </NavLink>
-          ))}
+  return <Navigate to={path + location.search} replace />;
+}
+function InitialRoute() {
+  const last = sessionStorage.getItem("harness:local:last-stage");
+  return <Navigate to={steps.some(item => item.to === last) ? last! : "/datasets"} replace />;
+}
+function ProjectWorkspace() {
+  const location = useLocation();
+  const workspace = useWorkspace();
+  const { draft, session, loading, saving, error, conflict } = workspace;
+  const current = steps.find(item => item.to === location.pathname);
+  const isSettings = location.pathname.startsWith("/settings") || location.pathname.startsWith("/runs/");
+  const sessionIsCurrent = sessionMatchesDraft(session, draft);
+  const sessionIsActive = !!session && ["created", "validating", "queued", "running", "evaluating", "cancelling", "waiting_auth"].includes(session.status);
+  const executionState = session?.status === "cancelled" ? "已停止" :
+    session?.status === "cancelling" ? "停止中" :
+    session?.status === "completed" ? "执行完成" :
+    session ? statusName(session.status) : "";
+  const states = [
+    { ready: !!draft.snapshot_id, text: draft.snapshot_id ? "已就绪" : draft.dataset_id ? "待确认" : "未准备" },
+    { ready: draft.standards_confirmed, text: draft.standards_confirmed ? "已确认" : draft.objective ? "草稿待确认" : "未准备" },
+    { ready: sessionIsCurrent && session?.status === "completed", text: sessionIsCurrent || sessionIsActive ? executionState : draft.standards_confirmed ? "可启动" : "待准备" },
+    { ready: false, text: sessionIsCurrent && session?.status === "completed" ? "结果已生成" : session && !sessionIsActive ? "有历史结果" : "待结果" },
+  ];
+  useEffect(() => {
+    if (current) sessionStorage.setItem("harness:local:last-stage", current.to);
+  }, [current]);
+  return <div className="project-app">
+    <header className="project-topbar">
+      <Link className="project-brand" to="/"><Activity size={20} /><span>harness.</span></Link>
+      <div className="project-breadcrumb"><FolderOpen size={16} /><span>本地项目</span>
+        <ChevronRight size={14} /><strong>{current?.title ?? (isSettings ? "设置" : "工作区")}</strong>
+      </div>
+      <span className="project-save-state" role="status">{loading ? "加载中" : error ? "未保存" : saving ? "保存中…" : "已保存"}</span>
+      <NavLink to="/settings/models" className={"button " + (isSettings ? "selected" : "")}><Settings2 size={16} />设置</NavLink>
+    </header>
+    <div className="project-layout">
+      <aside className="project-sidebar">
+        <div className="project-sidebar-label">当前方案</div>
+        <nav aria-label="方案步骤">
+          {steps.map((step, index) => <NavLink key={step.to} to={step.to}
+            className={({ isActive }) => "project-step " + (isActive ? "active" : "")}>
+            <span className={"project-step-number " + (states[index].ready ? "ready" : "")}>
+              {states[index].ready ? <Check size={14} /> : index + 1}
+            </span>
+            <span>{step.title}<small>{states[index].text}</small></span>
+          </NavLink>)}
         </nav>
-        <div className="sidebar-bottom">
-          <button
-            type="button"
-            className="collapse-button"
-            onClick={() => setCollapsed(!collapsed)}
-            aria-label={collapsed ? "展开导航" : "收起导航"}
-          >
-            {collapsed ? (
-              <PanelLeftOpen size={17} />
-            ) : (
-              <PanelLeftClose size={17} />
-            )}
-            <span>收起导航</span>
-          </button>
-        </div>
+        <Link className="project-history-link" to="/settings/history">实验记录</Link>
       </aside>
-      <div className="workspace">
-        <div className="topbar">
-          <div className="breadcrumbs">
-            <Settings2 size={15} />
-            <span>本地项目</span>
-            <span className="slash">/</span>
-            <strong>{current?.title ?? "运行详情"}</strong>
+      <div className="project-body">
+        {error && <div className="project-save-error" role="alert">
+          <AlertCircle size={16} /><span>{error}</span>
+          <div className="panel-actions">
+            {conflict ? <>
+              <button className="button small" onClick={() => downloadJson("workspace-draft.json", { draft, settings: workspace.settings })}>导出本地草稿</button>
+              <button className="button small" onClick={() => void workspace.reloadWorkspace()}>舍弃本地修改并载入</button>
+            </> : <button className="button small" onClick={workspace.retrySave}>重试</button>}
           </div>
-          <span className="environment">
-            <i />
-            本地环境
-          </span>
-        </div>
-        <main>
-          <Routes>
-            <Route path="/" element={<OverviewPage />} />
+        </div>}
+        <main className="project-content">
+          {loading ? <Loading /> : <Routes>
+            <Route path="/" element={<InitialRoute />} />
             <Route path="/datasets" element={<DatasetsPage />} />
-            <Route path="/workflows" element={<WorkflowsPage />} />
-            <Route path="/runs" element={<RunsPage />} />
+            <Route path="/task" element={<TaskDefinitionPage />} />
+            <Route path="/optimization" element={<TaskExecutionPage />} />
+            <Route path="/results" element={<ResultsPage />} />
+            <Route path="/settings/*" element={<WorkspaceSettingsPage />} />
             <Route path="/runs/:id" element={<RunDetailPage />} />
-            <Route path="/evaluations" element={<EvaluationsPage />} />
-            <Route path="/prompts" element={<PromptsPage />} />
-            <Route path="/optimization" element={<OptimizationPage />} />
-            <Route path="/connectors" element={<ConnectorsPage />} />
-            <Route
-              path="*"
-              element={<div className="empty-state">页面不存在</div>}
-            />
-          </Routes>
+            <Route path="/runs" element={<LegacyRedirect path="/settings/runs" />} />
+            <Route path="/history" element={<LegacyRedirect path="/settings/history" />} />
+            <Route path="/workflows" element={<LegacyRedirect path="/settings/workflows" />} />
+            <Route path="/evaluations" element={<LegacyRedirect path="/settings/evaluations" />} />
+            <Route path="/prompts" element={<LegacyRedirect path="/settings/prompts" />} />
+            <Route path="/connectors" element={<LegacyRedirect path="/settings/models" />} />
+            <Route path="*" element={<div className="empty-state">页面不存在</div>} />
+          </Routes>}
         </main>
       </div>
     </div>
-  );
+    <footer className="project-statusbar" aria-live="polite">
+      {session ? <>
+        <Activity size={14} /><span>{!sessionIsCurrent && !sessionIsActive ? "上次实验 · " : ""}{executionState}</span>
+        {session.stage && sessionIsActive && <span>{stageNames[session.stage] ?? session.stage}</span>}
+        <span className="muted">已调用 {session.calls_used} 次 · 上限 {session.max_calls} 次</span>
+        <Link to={session.status === "completed" ? "/results" : "/optimization"}>
+          {session.status === "completed" ? "查看结果" : "查看运行"}<ChevronRight size={13} />
+        </Link>
+      </> : <><span>当前方案</span><span className="muted">{draft.snapshot_id ? "数据已确认" : "等待准备数据"}</span></>}
+      {workspace.sessionError && <span className="text-danger">运行状态读取失败</span>}
+    </footer>
+  </div>;
 }

@@ -10,6 +10,19 @@ pub fn required<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 pub fn import_samples(jsonl: &str, mapping: &Value) -> Result<Vec<Value>> {
+    let array_lines;
+    let jsonl = if jsonl.trim_start().starts_with('[') {
+        let array: Vec<Value> = serde_json::from_str(jsonl)
+            .map_err(|_| AppError::bad("invalid_jsonl", "JSON 须为样本对象数组"))?;
+        array_lines = array
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        &array_lines
+    } else {
+        jsonl
+    };
     if !mapping.is_null() && !mapping.is_object() {
         return Err(AppError::bad("invalid_mapping", "字段映射须为对象"));
     }
@@ -73,6 +86,9 @@ pub fn import_samples(jsonl: &str, mapping: &Value) -> Result<Vec<Value>> {
         } else {
             source
         };
+        if sample.get("id").is_none() {
+            sample["id"] = json!(id());
+        }
         let sample_id = sample["id"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
