@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { ExternalLink, Network, Plus, Radio, RefreshCw } from "lucide-react";
-import { dateTime, message, post, projectPath, shortId } from "../api/client";
+import { dateTime, message, post, projectPath, shortId, stringify } from "../api/client";
 import type {
   Connector,
+  ConnectorCapabilities,
   OpenAiModel,
   OpenAiOAuthLogin,
   OpenAiOAuthState,
@@ -20,8 +21,8 @@ import {
 } from "../components/ui";
 
 const connectorTypeNames = {
-  replay: "Replay",
-  private_http: "Private HTTP",
+  replay: "离线回放",
+  private_http: "私有 HTTP",
   openai_oauth: "OpenAI OAuth",
 };
 
@@ -32,6 +33,10 @@ export function ConnectorsPage() {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
   const [open, setOpen] = useState(false);
+  const [pool, setPool] = useState("target");
+  const [selectedConnector, setSelectedConnector] = useState<Connector | null>(null);
+  const capabilities = useResource<ConnectorCapabilities | null>(selectedConnector ? `/connectors/${selectedConnector.id}/capabilities` : null, null);
+  const poolConnectors = connectors.data.filter((item) => pool === "all" || item.type !== "replay" && (item.pools ?? ["target", "optimizer"]).includes(pool as "target" | "optimizer"));
   const observedAuthorization =
     !authorization || oauth.data?.login?.id === authorization.login_id;
   const loginStatus = observedAuthorization
@@ -108,10 +113,10 @@ export function ConnectorsPage() {
   }
   return (
     <>
-      <PageHeader title="连接器">
+      <PageHeader title="模型">
         <button className="button primary" onClick={() => setOpen(true)}>
           <Plus size={16} />
-          新建连接器
+          新建模型配置
         </button>
       </PageHeader>
       <Panel
@@ -226,14 +231,16 @@ export function ConnectorsPage() {
         </div>
       </Panel>
       <ErrorNotice>{connectors.error}</ErrorNotice>
-      <Panel>
+      <Panel action={<div className="model-pool-tabs" role="group" aria-label="模型池">
+        {[["target", "目标模型"], ["optimizer", "优化模型"], ["all", "全部连接器"]].map(([value, label]) => <button type="button" key={value} className={`button small ${pool === value ? "selected" : ""}`} onClick={() => setPool(value)} aria-pressed={pool === value}>{label}</button>)}
+      </div>} title="模型配置">
         {connectors.loading ? (
           <Loading />
-        ) : connectors.data.length === 0 ? (
-          <Empty>暂无连接器</Empty>
+        ) : poolConnectors.length === 0 ? (
+          <Empty>暂无模型配置</Empty>
         ) : (
           <div className="connector-grid">
-            {connectors.data.map((item) => (
+            {poolConnectors.map((item) => (
               <article className="connector-card" key={item.id}>
                 <div className="connector-top">
                   <span
@@ -252,6 +259,7 @@ export function ConnectorsPage() {
                 <h2>{item.name}</h2>
                 <code className="connector-id">{shortId(item.id)}</code>
                 <dl>
+                  <div><dt>模型池</dt><dd>{item.type === "replay" ? "—" : (item.pools ?? ["target", "optimizer"]).map((value) => value === "target" ? "目标" : "优化").join("、")}</dd></div>
                   {item.type === "openai_oauth" ? (
                     <>
                       <div>
@@ -291,11 +299,27 @@ export function ConnectorsPage() {
                     </div>
                   )}
                 </dl>
+                <button className="button small" onClick={() => setSelectedConnector(item)}>查看能力</button>
               </article>
             ))}
           </div>
         )}
       </Panel>
+      {selectedConnector && <Modal title={`${selectedConnector.name} · 能力`} onClose={() => setSelectedConnector(null)}>
+        <div className="modal-body">
+          <ErrorNotice>{capabilities.error}</ErrorNotice>
+          {capabilities.loading ? <Loading /> : capabilities.data && <>
+            <dl className="detail-list">
+              <div><dt>来源</dt><dd>{capabilities.data.source === "adapter_contract" ? "适配器声明" : capabilities.data.source}</dd></div>
+              <div><dt>验证时间</dt><dd>{dateTime(capabilities.data.checked_at)}</dd></div>
+              <div><dt>协议</dt><dd>{capabilities.data.protocol}</dd></div>
+              <div><dt>声明并发上限</dt><dd>{capabilities.data.limits.max_concurrency ?? "—"}</dd></div>
+              <div><dt>可设参数</dt><dd>{capabilities.data.supported_parameters.join("、") || "无"}</dd></div>
+            </dl>
+            <pre className="json-view">{stringify(capabilities.data.capabilities)}</pre>
+          </>}
+        </div>
+      </Modal>}
       {open && (
         <CreateConnectorModal
           account={oauth.data?.status === "connected" ? oauth.data.account : null}
@@ -324,6 +348,7 @@ function CreateConnectorModal({
   );
   const [name, setName] = useState("");
   const [model, setModel] = useState("");
+  const [pools, setPools] = useState<("target" | "optimizer")[]>(["target", "optimizer"]);
   const models = useResource<OpenAiModel[]>(
     type === "openai_oauth" && account
       ? `/openai/models?account_id=${encodeURIComponent(account.id)}`
@@ -342,6 +367,7 @@ function CreateConnectorModal({
     setBusy(true);
     setError("");
     try {
+      if (!pools.length) throw new Error("至少选择一个模型池");
       if (type === "openai_oauth") {
         if (!account) throw new Error("OpenAI 账户未连接");
         if (
@@ -355,6 +381,7 @@ function CreateConnectorModal({
           type,
           account_id: account.id,
           model,
+          pools,
           timeout_ms: timeout,
         });
       } else {
@@ -364,6 +391,7 @@ function CreateConnectorModal({
         await post<Connector>(`${projectPath}/connectors`, {
           name,
           type,
+          pools,
           endpoint,
           response_path: responsePath,
           ...(secretEnv ? { secret_env: secretEnv } : {}),
@@ -378,7 +406,7 @@ function CreateConnectorModal({
     }
   }
   return (
-    <Modal title="新建连接器" onClose={onClose}>
+    <Modal title="新建模型配置" onClose={onClose}>
       <form onSubmit={(event) => void submit(event)}>
         <div className="modal-body">
           <ErrorNotice>{error}</ErrorNotice>
@@ -392,7 +420,7 @@ function CreateConnectorModal({
                 setError("");
               }}
             >
-              <option value="private_http">Private HTTP</option>
+              <option value="private_http">私有 HTTP</option>
               <option value="openai_oauth">OpenAI OAuth</option>
             </select>
           </Field>
@@ -404,6 +432,12 @@ function CreateConnectorModal({
               autoFocus
             />
           </Field>
+          <div className="strategy-options" role="group" aria-label="模型池">
+            {(["target", "optimizer"] as const).map((value) => <label key={value} className="checkbox-field">
+              <input type="checkbox" checked={pools.includes(value)} onChange={(event) => setPools(event.target.checked ? [...pools, value] : pools.filter((item) => item !== value))} />
+              {value === "target" ? "目标模型" : "优化模型"}
+            </label>)}
+          </div>
           {type === "openai_oauth" ? (
             <>
               <Field label="账户">
@@ -491,7 +525,7 @@ function CreateConnectorModal({
             <button
               className="button primary"
               disabled={
-                busy ||
+                busy || !pools.length ||
                 (type === "openai_oauth" &&
                   (!account || models.loading || Boolean(models.error) || !model))
               }

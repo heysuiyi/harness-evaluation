@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 mod api;
 mod connectors;
 mod document_import;
@@ -8,6 +9,9 @@ mod optimization;
 mod prompts;
 mod runner;
 pub mod script_runtime;
+mod strategies;
+mod task_data;
+mod task_optimization;
 mod validation;
 mod workflow_http;
 
@@ -42,6 +46,7 @@ pub struct AppState {
     pub client: reqwest::Client,
     pub wake: Arc<tokio::sync::Notify>,
     pub(crate) oauth: Arc<oauth::OAuthManager>,
+    pub(crate) model_limits: connectors::ModelLimits,
     _lock: Arc<std::fs::File>,
 }
 
@@ -145,6 +150,7 @@ impl AppState {
                 .unwrap(),
             wake: Arc::new(tokio::sync::Notify::new()),
             oauth: oauth::OAuthManager::new(data_dir)?,
+            model_limits: Default::default(),
             _lock: Arc::new(lock),
         };
         state.seed().await?;
@@ -314,6 +320,28 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
             get(api::sessions).post(api::create_session),
         )
         .route("/optimization-sessions/{id}", get(api::session))
+        .route(
+            "/projects/{project}/optimization-sessions/preview",
+            post(api::preview_session),
+        )
+        .route(
+            "/projects/{project}/task-contracts",
+            get(api::task_contracts).post(api::create_task_contract),
+        )
+        .route(
+            "/projects/{project}/strategy-versions",
+            get(api::strategy_versions).post(api::create_strategy_version),
+        )
+        .route("/snapshots/{id}/analyses", post(api::create_analysis))
+        .route("/dataset-analyses/{id}", get(api::dataset_analysis))
+        .route(
+            "/connectors/{id}/capabilities",
+            get(api::connector_capabilities),
+        )
+        .route(
+            "/optimization-sessions/{id}/resume",
+            post(api::resume_session),
+        )
         .route(
             "/optimization-sessions/{id}/cancel",
             post(api::cancel_session),

@@ -16,6 +16,8 @@ import {
   post,
   projectPath,
   shortId,
+  number,
+  stringify,
 } from "../api/client";
 import type { Prompt, PromptVersion } from "../api/types";
 import { useResource } from "../api/useResource";
@@ -230,11 +232,23 @@ export function PromptsPage() {
                 />
                 <div className="editor-footer">
                   <span className="mono muted">
-                    {content.length} 字符{dirty ? " · 未保存" : ""}
+                    {Array.from(content).length} 字符{dirty ? " · 未保存" : ""}
                   </span>
                   <span className="mono muted">{shortId(version?.id)}</span>
                 </div>
               </Panel>
+              {version?.static_features && <Panel title="版本量化">
+                <div className="panel-body"><dl className="detail-list">
+                  <div><dt>字符数</dt><dd>{number(version.static_features.characters)}</dd></div>
+                  <div><dt>字节数</dt><dd>{number(version.static_features.bytes)}</dd></div>
+                  <div><dt>变量</dt><dd>{version.variables?.join("、") || number(version.static_features.variable_count)}</dd></div>
+                  <div><dt>示例数</dt><dd>{number(version.static_features.example_count)}</dd></div>
+                </dl>
+                {!!version.blocks?.length && <details><summary>提示词块 · {version.blocks.length}</summary>{version.blocks.map((block) => <div className="artifact-block" key={block.id}><h3>{block.id} · {block.editable ? "可修改" : "已锁定"}</h3><pre>{block.content}</pre></div>)}</details>}
+                {Boolean(version.patch) && <details><summary>修改依据</summary><pre className="json-view">{stringify(version.patch)}</pre></details>}
+                {!!version.examples?.length && <details><summary>冻结示例</summary><pre className="json-view">{stringify(version.examples)}</pre></details>}
+                </div>
+              </Panel>}
               <Panel>
                 <div className="panel-body">
                   <Field label="修改原因">

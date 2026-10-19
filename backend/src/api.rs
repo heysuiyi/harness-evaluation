@@ -47,6 +47,7 @@ fn session_view(mut value: Value) -> Value {
         "test_samples",
         "optimizer_connector",
         "controller_token",
+        "preparation",
     ] {
         value.as_object_mut().unwrap().remove(key);
     }
@@ -336,6 +337,7 @@ pub async fn connector(
 ) -> Result<(StatusCode, Json<Value>)> {
     project(&p)?;
     if body["type"] == "openai_oauth" {
+        crate::connectors::validate_model_parameters(&body)?;
         let name = required(&body, "name")?;
         let model = required(&body, "model")?;
         let account_id = required(&body, "account_id")?;
@@ -372,7 +374,8 @@ pub async fn connector(
             .unwrap_or(Some(120_000))
             .filter(|n| (100..=120_000).contains(n))
             .ok_or_else(|| AppError::bad("invalid_timeout", "timeout_ms 范围为 100–120000"))?;
-        let value = json!({"id":id(),"version_id":id(),"name":name,"type":"openai_oauth","account_id":account_id,"model":model,"timeout_ms":timeout,"accepts_prompt":true,"created_at":now()});
+        let mut value = json!({"id":id(),"version_id":id(),"name":name,"type":"openai_oauth","account_id":account_id,"model":model,"timeout_ms":timeout,"accepts_prompt":true,"created_at":now()});
+        copy_connector_options(&body, &mut value)?;
         s.check_connector_account(&value).await?;
         s.put("connector", &value).await?;
         return Ok((StatusCode::CREATED, Json(value)));
@@ -383,6 +386,7 @@ pub async fn connector(
             "仅支持新增 private_http 或 openai_oauth 连接器",
         ));
     }
+    crate::connectors::validate_model_parameters(&body)?;
     let endpoint = required(&body, "endpoint")?;
     let name = required(&body, "name")?;
     let url = reqwest::Url::parse(endpoint)
@@ -417,6 +421,12 @@ pub async fn connector(
         ));
     }
     let secret = body.get("secret_env").cloned().unwrap_or(Value::Null);
+    if !secret.is_null() && !secret.is_string() {
+        return Err(AppError::bad(
+            "invalid_secret_ref",
+            "secret_env 须为环境变量名称或 null",
+        ));
+    }
     if secret
         .as_str()
         .is_some_and(|s| s.is_empty() || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
@@ -426,7 +436,8 @@ pub async fn connector(
             "secret_env 仅支持环境变量名称",
         ));
     }
-    let value = json!({"id":id(),"version_id":id(),"name":name,"type":"private_http","endpoint":endpoint,"response_path":response_path,"secret_env":secret,"timeout_ms":timeout,"accepts_prompt":true,"created_at":now()});
+    let mut value = json!({"id":id(),"version_id":id(),"name":name,"type":"private_http","endpoint":endpoint,"response_path":response_path,"secret_env":secret,"timeout_ms":timeout,"accepts_prompt":true,"created_at":now()});
+    copy_connector_options(&body, &mut value)?;
     s.put("connector", &value).await?;
     Ok((StatusCode::CREATED, Json(value)))
 }
@@ -622,4 +633,93 @@ pub async fn cancel_evaluation(
     Path(key): Path<String>,
 ) -> Result<Json<Value>> {
     Ok(Json(s.cancel_evaluation(&key).await?))
+}
+
+fn copy_connector_options(body: &Value, value: &mut Value) -> Result<()> {
+    for key in ["pools", "parameters", "limits"] {
+        if let Some(option) = body.get(key) {
+            value[key] = option.clone();
+        }
+    }
+    crate::connectors::validate_connector_options(value)
+}
+
+pub async fn connector_capabilities(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(crate::connectors::connector_capabilities(
+        &s.entity("connector", &key).await?,
+    )))
+}
+pub async fn preview_session(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    project(&p)?;
+    Ok(Json(s.preview_task_session(&body).await?))
+}
+pub async fn task_contracts(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+) -> Result<Json<Vec<Value>>> {
+    project(&p)?;
+    Ok(Json(s.list("task_contract").await?))
+}
+pub async fn create_task_contract(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    project(&p)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(s.create_task_contract(body).await?),
+    ))
+}
+pub async fn create_analysis(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+    Json(mut body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    if !body.is_object() {
+        return Err(AppError::bad("invalid_body", "分析配置须为对象"));
+    }
+    body["dataset_snapshot_id"] = json!(key);
+    Ok((StatusCode::CREATED, Json(s.analyze_dataset(body).await?)))
+}
+pub async fn dataset_analysis(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(s.entity("dataset_analysis", &key).await?))
+}
+pub async fn strategy_versions(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+) -> Result<Json<Vec<Value>>> {
+    project(&p)?;
+    Ok(Json(s.list("strategy_version").await?))
+}
+pub async fn create_strategy_version(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    project(&p)?;
+    let mut strategy = crate::strategies::normalize(&body)?;
+    strategy["id"] = json!(id());
+    strategy["created_at"] = json!(now());
+    s.put("strategy_version", &strategy).await?;
+    Ok((StatusCode::CREATED, Json(strategy)))
+}
+pub async fn resume_session(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    Ok(Json(session_view(
+        s.resume_task_session(&key, &body).await?,
+    )))
 }

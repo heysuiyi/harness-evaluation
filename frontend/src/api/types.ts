@@ -31,6 +31,11 @@ export interface PromptVersion {
   parent_id: string | null;
   created_at: string;
   change_reason: string;
+  variables?: string[];
+  static_features?: { characters: number; bytes: number; variable_count: number; example_count: number };
+  blocks?: { id: string; content: string; editable: boolean }[];
+  patch?: unknown;
+  examples?: unknown[];
 }
 export interface Prompt {
   id: string;
@@ -90,6 +95,18 @@ export interface Connector {
   account_id?: string;
   model?: string;
   accepts_prompt: boolean;
+  pools?: ("target" | "optimizer")[];
+}
+export interface ConnectorCapabilities {
+  provider: string;
+  protocol: string;
+  pools: string[];
+  roles: string[];
+  capabilities: Record<string, unknown>;
+  supported_parameters: string[];
+  limits: { max_concurrency?: number };
+  source: string;
+  checked_at: string | null;
 }
 export interface OpenAiOAuthState {
   status: "disconnected" | "connected" | "pending" | "error";
@@ -128,6 +145,17 @@ export interface EvaluationSuite {
   } | null;
   hash: string;
   created_at: string;
+  schema_version?: number;
+  metrics?: EvaluationMetricConfig[];
+  calibration_status?: string;
+}
+export interface EvaluationMetricConfig {
+  id: string;
+  kind: string;
+  weight: number;
+  hard_gate?: boolean;
+  threshold?: number;
+  [key: string]: unknown;
 }
 export type RunStatus =
   | "queued"
@@ -173,6 +201,14 @@ export interface Metric {
   numerator: number;
   denominator: number;
   missing_count: number;
+  raw_value?: unknown;
+  unit?: string;
+  normalized_score?: number | null;
+  status?: string;
+  evidence?: unknown;
+  evaluator_version?: string;
+  hard_gate?: boolean;
+  hard_gate_passed?: boolean;
 }
 export interface ScoringEvidence {
   call_id: string;
@@ -248,7 +284,7 @@ export interface RunEvent {
 }
 export interface Optimization {
   id: string;
-  baseline_run_id: string;
+  baseline_run_id: string | null;
   candidate_version_id: string | null;
   candidate_run_id: string | null;
   status: string;
@@ -256,7 +292,7 @@ export interface Optimization {
   max_calls: number;
   min_improvement: number;
   calls_used: number;
-  improvement: number | null;
+  improvement?: number | null;
   decision: string | null;
   decision_reason: string | null;
   created_at: string;
@@ -276,6 +312,30 @@ export interface Optimization {
   expected_current_version_id?: string;
   final_test_improvement?: number | null;
   final_test_passed?: boolean | null;
+  entry_mode?: "task";
+  objective?: string;
+  revision?: number;
+  preparation_hash?: string;
+  task_contract?: { objective?: string; [key: string]: unknown };
+  analysis?: DatasetAnalysis;
+  strategy?: OptimizationStrategy;
+  budget?: OptimizationBudget;
+  roles?: Record<string, unknown>;
+  calibration_status?: string;
+  final_test_confidence_interval?: unknown;
+  comparison?: unknown;
+  warnings?: string[];
+  incumbent_optimization?: OptimizationEvaluation;
+  final_baseline?: OptimizationEvaluation;
+  final_evaluation?: OptimizationEvaluation;
+}
+export interface OptimizationEvaluation {
+  total: number;
+  score: number | null;
+  evaluation_validity: string;
+  metrics: Metric[];
+  samples: SampleRun[];
+  run_ids: string[];
 }
 export interface OptimizationRound {
   number: number;
@@ -288,6 +348,14 @@ export interface OptimizationRound {
   decision_reason?: string | null;
   status?: string;
   proposal_call_id?: string;
+  strategy?: string | { operator?: string; [key: string]: unknown };
+  candidates?: {
+    version_id: string | null;
+    run_ids?: string[];
+    score?: number | null;
+    status: string;
+    [key: string]: unknown;
+  }[];
   paired_differences?: {
     sample_id: string;
     group_key: string;
@@ -298,6 +366,38 @@ export interface OptimizationRound {
     group_key: string;
     difference: number;
   }[];
+}
+export interface OptimizationStrategy {
+  mode: "auto" | "fixed";
+  operators: string[];
+  max_candidates: number;
+}
+export interface OptimizationBudget {
+  preparation: number;
+  baseline: number;
+  per_round: number;
+  final_test: number;
+  minimum: number;
+  total_upper_bound: number;
+}
+export interface DatasetAnalysis {
+  id?: string;
+  feature_names?: string[];
+  sample_features?: unknown[];
+  coverage?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+export interface OptimizationPreview {
+  ready: boolean;
+  counts: Record<Split, number>;
+  budget: OptimizationBudget;
+  strategy: OptimizationStrategy;
+  task_contract: Record<string, unknown>;
+  analysis: DatasetAnalysis;
+  roles: Record<string, unknown>;
+  validation_repeats: number;
+  test_repeats: number;
+  warnings: string[];
 }
 export interface Overview {
   dataset_count: number;

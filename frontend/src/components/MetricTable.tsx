@@ -1,6 +1,6 @@
-import { number, percent } from "../api/client";
+import { number, percent, stringify } from "../api/client";
 import type { Metric } from "../api/types";
-import { Empty } from "./ui";
+import { Empty, StatusBadge } from "./ui";
 
 const metricNames: Record<string, string> = {
   nonempty: "非空符合率",
@@ -12,6 +12,7 @@ const metricNames: Record<string, string> = {
 const ratioMetrics = new Set(Object.keys(metricNames));
 
 export function MetricTable({ metrics }: { metrics: Metric[] }) {
+  const detailed = metrics.some((metric) => metric.status || metric.hard_gate || metric.evidence);
   return metrics.length ? (
     <div className="table-scroll">
       <table>
@@ -22,6 +23,7 @@ export function MetricTable({ metrics }: { metrics: Metric[] }) {
             <th className="align-right">分子</th>
             <th className="align-right">分母</th>
             <th className="align-right">缺失</th>
+            {detailed && <><th>状态</th><th>硬门槛</th><th>证据</th></>}
           </tr>
         </thead>
         <tbody>
@@ -48,6 +50,11 @@ export function MetricTable({ metrics }: { metrics: Metric[] }) {
               >
                 {number(metric.missing_count)}
               </td>
+              {detailed && <>
+                <td>{metric.status ? <StatusBadge status={metric.status} /> : "—"}</td>
+                <td>{metric.hard_gate ? metric.hard_gate_passed === true ? "通过" : metric.hard_gate_passed === false ? "未通过" : "未完成" : "—"}</td>
+                <td>{metric.evidence ? <details><summary>查看</summary><pre className="json-view">{stringify(metric.evidence)}</pre></details> : "—"}</td>
+              </>}
             </tr>
           ))}
         </tbody>

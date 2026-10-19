@@ -25,13 +25,13 @@ import { EvaluationsPage } from "../features/EvaluationsPage";
 
 const navigation = [
   { to: "/", title: "概览", icon: LayoutDashboard },
+  { to: "/optimization", title: "优化任务", icon: FlaskConical },
   { to: "/datasets", title: "数据集", icon: Database },
   { to: "/workflows", title: "工作流", icon: GitBranch },
   { to: "/runs", title: "运行", icon: ListVideo },
   { to: "/evaluations", title: "评估", icon: ClipboardCheck },
   { to: "/prompts", title: "提示词", icon: TextCursorInput },
-  { to: "/optimization", title: "优化", icon: FlaskConical },
-  { to: "/connectors", title: "连接器", icon: Network },
+  { to: "/connectors", title: "模型", icon: Network },
 ];
 
 export function App() {

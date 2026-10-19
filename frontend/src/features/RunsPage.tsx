@@ -292,10 +292,11 @@ function CreateRunModal({
     )[0]?.id ||
     "";
   const selectedPrompt = promptId || prompts.data[0]?.current_version_id || "";
+  const targetConnectors = connectors.data.filter((item) => item.type === "replay" || !item.pools || item.pools.includes("target"));
   const selectedConnector =
     connectorId ||
-    connectors.data.find((item) => item.type === "replay")?.id ||
-    connectors.data[0]?.id ||
+    targetConnectors.find((item) => item.type === "replay")?.id ||
+    targetConnectors[0]?.id ||
     "";
   const selectedWorkflowVersion = workflows.data
     .flatMap((workflow) => workflow.versions)
@@ -431,7 +432,7 @@ function CreateRunModal({
                 <option value="" disabled>
                   选择连接器
                 </option>
-                {connectors.data.map((item) => (
+                {targetConnectors.map((item) => (
                   <option value={item.id} key={item.id}>
                     {item.name}
                   </option>

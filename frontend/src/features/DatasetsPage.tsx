@@ -149,7 +149,8 @@ export function DatasetsPage() {
                         <th>样本 ID</th>
                         <th>划分</th>
                         <th>来源分组</th>
-                        <th className="align-right">正文长度</th>
+                        <th>输入字段</th>
+                        <th className="align-right">输入字符数</th>
                         <th />
                       </tr>
                     </thead>
@@ -167,8 +168,9 @@ export function DatasetsPage() {
                             </span>
                           </td>
                           <td className="mono muted">{item.group_key}</td>
+                          <td>{Object.keys(item.input).join("、") || "—"}</td>
                           <td className="align-right mono">
-                            {number(String(item.input?.article ?? "").length)}
+                            {number(Array.from(JSON.stringify(item.input)).length)}
                           </td>
                           <td className="align-right">
                             <ChevronRight size={15} />
@@ -283,9 +285,7 @@ function ImportModal({
   const [documents, setDocuments] = useState<File[]>([]);
   const [documentSplit, setDocumentSplit] = useState("optimization");
   const [mapping, setMapping] = useState(false);
-  const [article, setArticle] = useState("");
-  const [summary, setSummary] = useState("");
-  const [keywords, setKeywords] = useState("");
+  const [fieldMappingText, setFieldMappingText] = useState(stringify({ input: {}, target: {} }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const file = useRef<HTMLInputElement>(null);
@@ -294,13 +294,12 @@ function ImportModal({
     setBusy(true);
     setError("");
     try {
-      const fieldMapping = mapping
-        ? {
-            article,
-            ...(summary ? { summary } : {}),
-            ...(keywords ? { keywords } : {}),
-          }
-        : undefined;
+      let fieldMapping: unknown;
+      if (mapping && format !== "documents") {
+        fieldMapping = JSON.parse(fieldMappingText);
+        if (!fieldMapping || typeof fieldMapping !== "object" || Array.isArray(fieldMapping))
+          throw new Error("字段映射必须为 JSON 对象");
+      }
       let body: unknown;
       if (format === "documents") {
         if (!documents.length || documents.length > 100)
@@ -324,7 +323,7 @@ function ImportModal({
       } else {
         body = {
           name,
-          jsonl,
+          jsonl: normalizeJsonRows(jsonl),
           ...(fieldMapping ? { field_mapping: fieldMapping } : {}),
         };
       }
@@ -360,7 +359,7 @@ function ImportModal({
               }}
             >
               <option value="documents">Word / Markdown / TXT</option>
-              <option value="jsonl">JSONL</option>
+              <option value="jsonl">JSON / JSONL</option>
             </select>
           </Field>
           {format === "documents" ? (
@@ -419,7 +418,7 @@ function ImportModal({
             <>
               <div className="field">
                 <div className="field-line">
-                  <span>JSONL</span>
+                  <span>JSON / JSONL</span>
                   <button
                     className="button small"
                     type="button"
@@ -454,7 +453,7 @@ function ImportModal({
                   value={jsonl}
                   onChange={(event) => setJsonl(event.target.value)}
                   spellCheck={false}
-                  aria-label="JSONL 内容"
+                  aria-label="JSON 或 JSONL 内容"
                 />
               </div>
               <label className="checkbox-field">
@@ -466,27 +465,9 @@ function ImportModal({
                 字段映射
               </label>
               {mapping && (
-                <div className="form-grid three-columns">
-                  <Field label="正文字段">
-                    <input
-                      required
-                      value={article}
-                      onChange={(event) => setArticle(event.target.value)}
-                    />
-                  </Field>
-                  <Field label="摘要字段">
-                    <input
-                      value={summary}
-                      onChange={(event) => setSummary(event.target.value)}
-                    />
-                  </Field>
-                  <Field label="关键词字段">
-                    <input
-                      value={keywords}
-                      onChange={(event) => setKeywords(event.target.value)}
-                    />
-                  </Field>
-                </div>
+                <Field label="字段映射 JSON（input / target）">
+                  <textarea required rows={8} className="code-editor" value={fieldMappingText} onChange={(event) => setFieldMappingText(event.target.value)} spellCheck={false} />
+                </Field>
               )}
             </>
           )}
@@ -496,9 +477,9 @@ function ImportModal({
             {format === "documents"
               ? documents.length
               : jsonl.trim()
-                ? jsonl.trim().split(/\r?\n/).filter(Boolean).length
+                ? normalizeJsonRows(jsonl).trim().split(/\r?\n/).filter(Boolean).length
                 : 0}{" "}
-            {format === "documents" ? "个文档" : "行"}
+            {format === "documents" ? "个文档" : "条"}
           </span>
           <div>
             <button type="button" className="button" onClick={onClose}>
@@ -519,6 +500,15 @@ function ImportModal({
       </form>
     </Modal>
   );
+}
+
+function normalizeJsonRows(content: string): string {
+  try {
+    const parsed: unknown = JSON.parse(content);
+    return (Array.isArray(parsed) ? parsed : [parsed]).map((row) => JSON.stringify(row)).join("\n");
+  } catch {
+    return content;
+  }
 }
 
 function readBase64(file: File): Promise<string> {

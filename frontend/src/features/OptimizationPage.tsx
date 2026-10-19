@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, FlaskConical, Plus, Square } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { CreateOptimizationTask, operatorNames } from "./CreateOptimizationTask";
+import { OptimizationTaskDetails } from "./OptimizationTaskDetails";
 import {
   api,
   dateTime,
@@ -26,9 +28,17 @@ import {
 } from "../components/ui";
 
 const stageNames: Record<string, string> = {
+  profiling: "数据量化",
+  rubric_ready: "评估就绪",
+  initializing: "初始化提示词",
+  baselining: "建立基线",
   proposing: "生成候选",
+  screening: "筛选候选",
   validating: "验证候选",
+  deciding: "比较决策",
   final_test: "独立测试",
+  final_testing: "独立测试",
+  completed: "已完成",
   stopped: "已停止",
 };
 
@@ -38,6 +48,15 @@ export function OptimizationPage() {
     [],
   );
   const [create, setCreate] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const createTask = params.get("create") === "1";
+  function setCreateTask(open: boolean) {
+    setParams((previous) => {
+      if (open) previous.set("create", "1");
+      else previous.delete("create");
+      return previous;
+    });
+  }
   const [selectedId, setSelectedId] = useState("");
   const selected = sessions.data.find((item) => item.id === selectedId);
   const [error, setError] = useState("");
@@ -63,17 +82,36 @@ export function OptimizationPage() {
       setBusy(false);
     }
   }
+  async function resume() {
+    if (!selected || selected.status !== "waiting_auth") return;
+    setBusy(true);
+    setError("");
+    try {
+      await post(`/optimization-sessions/${selected.id}/resume`, {
+        expected_revision: selected.revision,
+        preparation_hash: selected.preparation_hash,
+      });
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      await sessions.refresh();
+      setBusy(false);
+    }
+  }
   return (
     <>
-      <PageHeader title="优化">
-        <button className="button primary" onClick={() => setCreate(true)}>
+      <PageHeader title="优化任务">
+        <button className="button" onClick={() => setCreate(true)}>
+          从运行创建
+        </button>
+        <button className="button primary" onClick={() => setCreateTask(true)}>
           <Plus size={16} />
-          新建会话
+          新建任务
         </button>
       </PageHeader>
       <ErrorNotice>{sessions.error || error}</ErrorNotice>
       <Panel
-        title="优化会话"
+        title="优化任务"
         action={<span className="count">{sessions.data.length}</span>}
       >
         {sessions.loading ? (
@@ -83,8 +121,8 @@ export function OptimizationPage() {
             <table>
               <thead>
                 <tr>
-                  <th>会话 ID</th>
-                  <th>模式</th>
+                  <th>任务</th>
+                  <th>模式 / 阶段</th>
                   <th>基线运行</th>
                   <th>状态</th>
                   <th className="align-right">轮次</th>
@@ -104,23 +142,25 @@ export function OptimizationPage() {
                       >
                         {shortId(item.id)}
                       </button>
+                      {(item.objective || item.task_contract?.objective) && <div className="task-objective" title={item.objective || item.task_contract?.objective}>{item.objective || item.task_contract?.objective}</div>}
                     </td>
                     <td>
-                      {item.mode === "automatic" ? "自动生成" : "手动候选"}
+                      {item.entry_mode === "task" ? "任务优化" : item.mode === "automatic" ? "自动生成" : "手动候选"}
+                      {item.stage && <div className="muted">{stageNames[item.stage] ?? item.stage}</div>}
                     </td>
                     <td>
-                      <Link
+                      {item.baseline_run_id ? <Link
                         className="mono"
                         to={`/runs/${item.baseline_run_id}`}
                       >
                         {shortId(item.baseline_run_id)}
-                      </Link>
+                      </Link> : "—"}
                     </td>
                     <td>
                       <StatusBadge status={item.status} />
                     </td>
                     <td className="align-right mono">
-                      {item.rounds_used ?? 1} / {item.max_rounds}
+                      {item.rounds_used ?? (item.entry_mode === "task" ? 0 : 1)} / {item.max_rounds}
                     </td>
                     <td className="align-right mono">
                       {item.calls_used} / {item.max_calls}
@@ -128,7 +168,7 @@ export function OptimizationPage() {
                     <td
                       className={`align-right mono strong ${(item.improvement ?? 0) > 0 ? "text-success" : ""}`}
                     >
-                      {item.improvement === null
+                      {typeof item.improvement !== "number"
                         ? "—"
                         : `${item.improvement > 0 ? "+" : ""}${item.improvement.toFixed(1)}`}
                     </td>
@@ -154,9 +194,19 @@ export function OptimizationPage() {
             </table>
           </div>
         ) : (
-          <Empty>暂无优化会话</Empty>
+          <Empty>暂无优化任务</Empty>
         )}
       </Panel>
+      {createTask && (
+        <CreateOptimizationTask
+          onClose={() => setCreateTask(false)}
+          onCreated={async (session) => {
+            setCreateTask(false);
+            await sessions.refresh();
+            setSelectedId(session.id);
+          }}
+        />
+      )}
       {create && (
         <CreateOptimizationModal
           onClose={() => setCreate(false)}
@@ -186,16 +236,16 @@ export function OptimizationPage() {
               <div>
                 <dt>模式</dt>
                 <dd>
-                  {selected.mode === "automatic" ? "自动生成" : "手动候选"}
+                  {selected.entry_mode === "task" ? "任务优化" : selected.mode === "automatic" ? "自动生成" : "手动候选"}
                 </dd>
               </div>
               <div>
                 <dt>基线运行</dt>
                 <dd>
-                  <Link to={`/runs/${selected.baseline_run_id}`}>
+                  {selected.baseline_run_id ? <Link to={`/runs/${selected.baseline_run_id}`}>
                     {shortId(selected.baseline_run_id)}
                     <ArrowUpRight size={13} />
-                  </Link>
+                  </Link> : "—"}
                 </dd>
               </div>
               <div>
@@ -220,7 +270,7 @@ export function OptimizationPage() {
               <div>
                 <dt>轮次</dt>
                 <dd className="mono">
-                  {selected.rounds_used ?? 1} / {selected.max_rounds}
+                  {selected.rounds_used ?? (selected.entry_mode === "task" ? 0 : 1)} / {selected.max_rounds}
                 </dd>
               </div>
               <div>
@@ -302,12 +352,14 @@ export function OptimizationPage() {
                 <dd>{dateTime(selected.created_at)}</dd>
               </div>
             </dl>
+            {selected.entry_mode === "task" && <OptimizationTaskDetails session={selected} />}
             {!!selected.rounds?.length && (
               <div className="table-scroll">
                 <table>
                   <thead>
                     <tr>
                       <th>轮次</th>
+                      <th>策略</th>
                       <th>候选版本</th>
                       <th>候选运行</th>
                       <th>状态</th>
@@ -322,6 +374,10 @@ export function OptimizationPage() {
                     {selected.rounds.map((round) => (
                       <tr key={round.number}>
                         <td className="mono">{round.number}</td>
+                        <td>
+                          {typeof round.strategy === "string" ? operatorNames[round.strategy] ?? round.strategy : round.strategy?.operator ? operatorNames[round.strategy.operator] ?? round.strategy.operator : "—"}
+                          {!!round.candidates?.length && <details><summary>{round.candidates.length} 个候选</summary><pre className="json-view">{stringify(round.candidates)}</pre></details>}
+                        </td>
                         <td className="mono">
                           {shortId(round.candidate_version_id)}
                         </td>
@@ -385,7 +441,11 @@ export function OptimizationPage() {
           <div className="modal-footer">
             <span />
             <div>
-              {activeStatuses.includes(selected.status) && (
+              {selected.entry_mode === "task" && selected.status === "waiting_auth" && <>
+                <Link className="button" to="/connectors">模型授权</Link>
+                <button className="button primary" disabled={busy || selected.revision === undefined || !selected.preparation_hash} onClick={() => void resume()}>{busy ? "恢复中" : "恢复任务"}</button>
+              </>}
+              {(activeStatuses.includes(selected.status) || ["waiting_auth", "waiting_review"].includes(selected.status)) && (
                 <button
                   className="button danger"
                   disabled={busy}
@@ -436,7 +496,7 @@ function CreateOptimizationModal({
   const optimizers = connectors.data.filter(
     (connector) =>
       ["private_http", "openai_oauth"].includes(connector.type) &&
-      connector.accepts_prompt,
+      connector.accepts_prompt && (!connector.pools || connector.pools.includes("optimizer")),
   );
   const [mode, setMode] = useState("manual");
   const [baselineId, setBaselineId] = useState("");

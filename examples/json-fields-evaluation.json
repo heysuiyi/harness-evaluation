@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "name": "订单字段",
+  "metrics": [
+    {
+      "id": "structure",
+      "kind": "json_schema",
+      "weight": 0.2,
+      "hard_gate": true,
+      "threshold": 1,
+      "schema": {
+        "type": "object",
+        "required": ["amount", "currency"],
+        "properties": {
+          "amount": {"type": "number"},
+          "currency": {"type": "string"}
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "fields",
+      "kind": "exact_match",
+      "weight": 0.8,
+      "reference_pointer": "/result"
+    }
+  ]
+}

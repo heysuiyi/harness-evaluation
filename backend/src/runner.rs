@@ -100,6 +100,14 @@ impl AppState {
         if manifest.get("execution_samples").is_none() {
             manifest["execution_samples"] = manifest["snapshot"]["samples"].clone();
         }
+        if manifest["evaluation_suite"]["schema_version"] == 2
+            && manifest["evaluation_suite"]["applicability"].is_null()
+        {
+            manifest["evaluation_suite"] = evaluation::freeze_applicability(
+                &manifest["evaluation_suite"],
+                manifest["execution_samples"].as_array().unwrap(),
+            )?;
+        }
         let samples = manifest["execution_samples"].as_array().unwrap();
         for sample in samples {
             for node in manifest["workflow"]["nodes"]
@@ -109,19 +117,27 @@ impl AppState {
                 .filter(|node| node["type"] == "agent" && node["input_from"].as_str().is_none())
             {
                 if let Some(version) = manifest["prompts"].get(node["id"].as_str().unwrap()) {
-                    validation::render(version["content"].as_str().unwrap(), &sample["input"])?;
+                    crate::task_optimization::render_task_prompt(
+                        version,
+                        &sample["input"],
+                        sample,
+                        &manifest["task_contract"],
+                    )?;
                 }
             }
         }
         let frozen_connector = manifest["connector"].clone();
         if has_agents {
+            if crate::connectors::is_model_connector(&frozen_connector) {
+                self.validate_connector_role(&frozen_connector, "target")?;
+            }
             self.check_connector_account(&frozen_connector).await?;
         }
-        if manifest["evaluation_suite"]["weights"]["model_score"]
-            .as_f64()
-            .unwrap_or(0.0)
-            > 0.0
-        {
+        if evaluation::uses_judge(&manifest["evaluation_suite"]) {
+            self.validate_connector_role(
+                &manifest["evaluation_suite"]["judge"]["connector"],
+                "judge",
+            )?;
             self.check_connector_account(&manifest["evaluation_suite"]["judge"]["connector"])
                 .await?;
         }
@@ -150,17 +166,14 @@ impl AppState {
                 }
             }
         }
-        let sample_results:Vec<_>=samples.iter().map(|sample|json!({"sample_id":sample["id"],"split":sample["split"],"group_key":sample["group_key"],"status":"pending","input":sample["input"],"target":sample["target"],"output":null,"score":null,"nodes":[],"metrics":[],"error":null})).collect();
+        let sample_results:Vec<_>=samples.iter().map(|sample|json!({"sample_id":sample["id"],"split":sample["split"],"group_key":sample["group_key"],"metadata":sample["metadata"],"status":"pending","input":sample["input"],"target":sample["target"],"output":null,"score":null,"nodes":[],"metrics":[],"error":null,"repeat_block_id":manifest["observation_plan"]["repeat_block_id"].as_str().unwrap_or("legacy"),"generation_repeat_id":manifest["observation_plan"]["generation_repeat_id"].as_u64().unwrap_or(0)})).collect();
         let mut run = json!({"id":id(),"kind":body["kind"].as_str().unwrap_or("evaluation"),"status":"queued","snapshot_id":body["snapshot_id"],"workflow_version_id":body["workflow_version_id"],"prompt_version_id":body["prompt_version_id"],"connector_id":body["connector_id"],"total":sample_results.len(),"processed":0,"succeeded":0,"failed":0,"score":null,"cost":null,"created_at":now(),"finished_at":null,"revision":0,"event_cursor":0,"samples":sample_results,"metrics":[],"manifest":manifest,"error":null});
         run["evaluation_suite_id"] = run["manifest"]["evaluation_suite"]["id"].clone();
         run["sample_scope"] = run["manifest"]
             .get("sample_scope")
             .cloned()
             .unwrap_or_else(|| json!("all"));
-        let uses_judge = run["manifest"]["evaluation_suite"]["weights"]["model_score"]
-            .as_f64()
-            .unwrap_or(0.0)
-            > 0.0;
+        let uses_judge = evaluation::uses_judge(&run["manifest"]["evaluation_suite"]);
         let uses_http = run["manifest"]["workflow"]["nodes"]
             .as_array()
             .unwrap()
@@ -547,7 +560,14 @@ impl AppState {
                         let attempt_key = format!("{key}:{sample_id}:{node_id}:{number}");
                         let prompt = match manifest["prompts"]
                             .get(node_id)
-                            .map(|p| validation::render(p["content"].as_str().unwrap(), &input))
+                            .map(|p| {
+                                crate::task_optimization::render_task_prompt(
+                                    p,
+                                    &input,
+                                    source,
+                                    &manifest["task_contract"],
+                                )
+                            })
                             .transpose()
                         {
                             Ok(prompt) => prompt,
@@ -558,8 +578,39 @@ impl AppState {
                                 break;
                             }
                         };
+                        let effective_prompt_hash = hash(&json!(prompt));
+                        let execution_config_hash =
+                            manifest["observation_plan"]["execution_config_hash"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    hash(&json!([connector, node, manifest["engine_version"]]))
+                                });
+                        let observation_id = hash(
+                            &json!({"session":run["optimization_session_id"].as_str().unwrap_or(key),
+                            "candidate_version":manifest["prompts"][node_id]["id"],"sample_id":sample_id,"split":source["split"],
+                            "repeat_block_id":manifest["observation_plan"]["repeat_block_id"].as_str().unwrap_or("legacy"),
+                            "generation_repeat_id":manifest["observation_plan"]["generation_repeat_id"].as_u64().unwrap_or(0),
+                            "execution_config_hash":execution_config_hash,"effective_prompt_hash":effective_prompt_hash,"node_id":node_id}),
+                        );
+                        result["generation_observation_id"] = json!(observation_id);
+                        result["effective_prompt_hash"] = json!(effective_prompt_hash);
                         let request = json!({"run_id":key,"sample_id":sample_id,"node_id":node_id,"attempt_id":attempt_id,"input":input,"prompt":prompt,"operation":node["operation"],"idempotency_key":attempt_key,"context":context});
                         let mut attempt = json!({"id":attempt_id,"attempt_no":number,"idempotency_key":attempt_key,"status":"running","started_at":now(),"finished_at":null,"input":input,"duration_ms":0,"usage":null,"cost":null,"error":null,"artifacts":[]});
+                        attempt["generation_observation_id"] = json!(observation_id);
+                        attempt["effective_prompt"] = json!(prompt);
+                        attempt["effective_prompt_hash"] = json!(effective_prompt_hash);
+                        attempt["execution_config_hash"] = json!(execution_config_hash);
+                        attempt["repeat_block_id"] = json!(
+                            manifest["observation_plan"]["repeat_block_id"]
+                                .as_str()
+                                .unwrap_or("legacy")
+                        );
+                        attempt["generation_repeat_id"] = json!(
+                            manifest["observation_plan"]["generation_repeat_id"]
+                                .as_u64()
+                                .unwrap_or(0)
+                        );
                         sqlx::query("INSERT INTO attempts(id,run_id,sample_id,node_id,attempt_no,status,body) VALUES(?,?,?,?,?,'running',?)").bind(&attempt_id).bind(key).bind(sample_id).bind(node_id).bind(number).bind(attempt.to_string()).execute(&self.db).await?;
                         let clock = Instant::now();
                         let outcome = self.call(node, connector, &request).await;
@@ -567,6 +618,11 @@ impl AppState {
                         attempt["duration_ms"] = json!(duration);
                         attempt["finished_at"] = json!(now());
                         let (output, raw, error, retryable) = outcome;
+                        attempt["returned_model"] = raw
+                            .pointer("/response/model")
+                            .or(raw.get("model"))
+                            .cloned()
+                            .unwrap_or(Value::Null);
                         attempt["usage"] = raw
                             .get("usage")
                             .filter(|v| v.is_object())
@@ -638,11 +694,48 @@ impl AppState {
                 .get(workflow["output_node"].as_str().unwrap())
                 .cloned()
                 .unwrap_or(Value::Null);
+            let mut assessment_source = source.clone();
+            if let Some(requirements) = manifest["dataset_analyses"]
+                [source["split"].as_str().unwrap_or("")]["requirements"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|item| item["sample_id"] == source["id"])
+            {
+                assessment_source["requirements"] = requirements["items"].clone();
+            }
+            let execution_error = run["samples"][index]["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|node| node["error"].as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
+            assessment_source["execution_status"] =
+                json!(if success { "succeeded" } else { "failed" });
+            assessment_source["execution_error"] = if success {
+                Value::Null
+            } else {
+                json!(execution_error)
+            };
+            if let Some(output_node) = run["samples"][index]["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|node| node["node_id"] == workflow["output_node"])
+            {
+                for field in ["generation_observation_id", "effective_prompt_hash"] {
+                    assessment_source[field] = output_node[field].clone();
+                }
+            }
+            assessment_source["repeat_block_id"] = run["samples"][index]["repeat_block_id"].clone();
+            assessment_source["generation_repeat_id"] =
+                run["samples"][index]["generation_repeat_id"].clone();
             let assessment = match self
                 .evaluate_sample(
                     "run",
                     key,
-                    source,
+                    &assessment_source,
                     &output,
                     success,
                     &manifest["evaluation_suite"],
@@ -659,13 +752,27 @@ impl AppState {
             let sample = &mut run["samples"][index];
             sample["output"] = output;
             sample["status"] = json!(if success { "succeeded" } else { "failed" });
-            for field in ["metrics", "score", "evidence", "evaluation_error"] {
+            for field in [
+                "metrics",
+                "score",
+                "evidence",
+                "evaluation_error",
+                "hard_gates_passed",
+            ] {
                 sample[field] = assessment[field].clone();
+            }
+            for field in [
+                "execution_status",
+                "execution_error",
+                "generation_observation_id",
+                "effective_prompt_hash",
+            ] {
+                sample[field] = assessment_source[field].clone();
             }
             sample["error"] = if success {
                 Value::Null
             } else {
-                json!("node_execution_failed")
+                assessment_source["execution_error"].clone()
             };
             run["processed"] = json!(run["processed"].as_u64().unwrap_or(0) + 1);
             let counter = if success { "succeeded" } else { "failed" };

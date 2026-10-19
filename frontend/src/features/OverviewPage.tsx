@@ -2,7 +2,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   Database,
-  GitBranch,
+  FlaskConical,
   ListVideo,
   Play,
   TextCursorInput,
@@ -31,9 +31,9 @@ export function OverviewPage() {
   return (
     <>
       <PageHeader title="概览">
-        <Link className="button primary" to="/runs?create=1">
+        <Link className="button primary" to="/optimization?create=1">
           <Play size={15} />
-          新建运行
+          新建优化任务
         </Link>
       </PageHeader>
       <ErrorNotice>{error}</ErrorNotice>
@@ -149,9 +149,9 @@ export function OverviewPage() {
           <strong>数据集</strong>
           <ArrowRight size={17} />
         </Link>
-        <Link to="/workflows">
-          <GitBranch size={18} />
-          <strong>工作流</strong>
+        <Link to="/optimization">
+          <FlaskConical size={18} />
+          <strong>优化任务</strong>
           <ArrowRight size={17} />
         </Link>
         <Link to="/prompts">

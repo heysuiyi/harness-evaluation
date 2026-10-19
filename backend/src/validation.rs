@@ -10,6 +10,9 @@ pub fn required<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 pub fn import_samples(jsonl: &str, mapping: &Value) -> Result<Vec<Value>> {
+    if !mapping.is_null() && !mapping.is_object() {
+        return Err(AppError::bad("invalid_mapping", "字段映射须为对象"));
+    }
     let mut result = Vec::new();
     let mut ids = HashSet::new();
     let mut groups = HashMap::new();
@@ -26,7 +29,40 @@ pub fn import_samples(jsonl: &str, mapping: &Value) -> Result<Vec<Value>> {
                 format!("第 {} 行须为对象", index + 1),
             ));
         }
-        let mut sample = if mapping.is_object() {
+        let mut sample = if mapping.get("input").is_some() {
+            let mapped = |name: &str| -> Result<Value> {
+                let mut result = serde_json::Map::new();
+                let empty = serde_json::Map::new();
+                let fields = mapping
+                    .get(name)
+                    .map(|v| {
+                        v.as_object().ok_or_else(|| {
+                            AppError::bad("invalid_mapping", "input/target 字段映射须为对象")
+                        })
+                    })
+                    .transpose()?
+                    .unwrap_or(&empty);
+                for (key, path) in fields {
+                    let path = path.as_str().ok_or_else(|| {
+                        AppError::bad("invalid_mapping", "映射路径须为字段名或 JSON Pointer")
+                    })?;
+                    let value = if path.starts_with('/') {
+                        source.pointer(path)
+                    } else {
+                        source.get(path)
+                    };
+                    let value = value.ok_or_else(|| {
+                        AppError::bad(
+                            "missing_mapped_field",
+                            format!("第 {} 行缺少映射字段 {path}", index + 1),
+                        )
+                    })?;
+                    result.insert(key.clone(), value.clone());
+                }
+                Ok(Value::Object(result))
+            };
+            json!({"id":source.get("id").cloned().unwrap_or_else(||json!(id())),"input":mapped("input")?,"target":mapped("target")?,"split":source.get("split").cloned().unwrap_or_else(||json!("optimization")),"group_key":source.get("group_key").cloned().unwrap_or(Value::Null),"metadata":source.get("metadata").cloned().unwrap_or_else(||json!({}))})
+        } else if mapping.as_object().is_some_and(|m| !m.is_empty()) {
             let field = |name: &str| {
                 source
                     .get(mapping[name].as_str().unwrap_or(name))
@@ -48,17 +84,34 @@ pub fn import_samples(jsonl: &str, mapping: &Value) -> Result<Vec<Value>> {
                 format!("重复 id: {sample_id}"),
             ));
         }
-        let article = sample["input"]["article"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                AppError::bad(
-                    "missing_article",
-                    format!("样本 {sample_id} 的 input.article 为空"),
-                )
-            })?;
-        if article.len() > 500_000 {
-            return Err(AppError::bad("sample_too_large", "单篇文章不能超过 500 KB"));
+        if !sample["input"].as_object().is_some_and(|input| {
+            !input.is_empty() && input.keys().all(|key| !key.trim().is_empty())
+        }) {
+            return Err(AppError::bad(
+                "invalid_input",
+                format!("样本 {sample_id} 的 input 须为非空命名字段对象"),
+            ));
+        }
+        if sample["input"]
+            .as_object()
+            .is_some_and(|input| input.len() == 1 && input.contains_key("article"))
+            && (sample["input"]["article"].is_null()
+                || sample["input"]["article"]
+                    .as_str()
+                    .is_some_and(|s| s.trim().is_empty()))
+        {
+            return Err(AppError::bad(
+                "missing_article",
+                format!("样本 {sample_id} 的 input.article 为空"),
+            ));
+        }
+        if sample["input"].to_string().len() > 500_000
+            || sample["target"].to_string().len() > 500_000
+        {
+            return Err(AppError::bad(
+                "sample_too_large",
+                "单个输入或标杆不能超过 500 KB",
+            ));
         }
         if sample.get("split").is_none() {
             sample["split"] = json!("optimization");
@@ -101,7 +154,9 @@ pub fn import_samples(jsonl: &str, mapping: &Value) -> Result<Vec<Value>> {
                 "target 与 metadata 须为对象",
             ));
         }
-        if let Some(keys) = sample["target"].get("keywords") {
+        if mapping.get("article").is_some()
+            && let Some(keys) = sample["target"].get("keywords")
+        {
             if !keys.is_null()
                 && (keys.as_array().is_none()
                     || keys
@@ -153,13 +208,13 @@ pub fn workflow(nodes: &Value, edges: &Value, output_node: &str) -> Result<Vec<S
         }
         match (node["type"].as_str(), node["operation"].as_str()) {
             (Some("script"), Some("clean_text" | "validate"))
-            | (Some("agent"), Some("outline" | "summary")) => {}
+            | (Some("agent"), Some("outline" | "summary" | "generate")) => {}
             (Some("script"), Some("rhai")) => crate::script_runtime::validate(node)?,
             (Some("http"), _) => crate::workflow_http::validate_node(node)?,
             _ => {
                 return Err(AppError::bad(
                     "unsupported_node",
-                    "script 支持 clean_text/validate/rhai；agent 支持 outline/summary；http 支持请求配置",
+                    "script 支持 clean_text/validate/rhai；agent 支持 outline/summary/generate；http 支持请求配置",
                 ));
             }
         }

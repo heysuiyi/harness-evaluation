@@ -26,8 +26,18 @@ impl AppState {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         let number = sqlx::query_scalar::<_,i64>("SELECT COALESCE(MAX(json_extract(body,'$.number')),0)+1 FROM entities WHERE kind='prompt_version' AND json_extract(body,'$.prompt_id')=?")
             .bind(prompt_id).fetch_one(&mut *tx).await?;
-        let value = json!({"id":id(),"prompt_id":prompt_id,"number":number,"content":content,"parent_id":parent,
+        let mut value = json!({"id":id(),"prompt_id":prompt_id,"number":number,"content":content,"parent_id":parent,
             "change_reason":reason,"variables":variables,"hash":hash(&json!(content)),"origin":origin,"created_at":now()});
+        // Structured additions are controller-owned, never accepted from manual API bodies.
+        if origin.starts_with("optimizer:") || origin.starts_with("initializer:") {
+            for field in ["blocks", "patch", "examples"] {
+                if let Some(v) = body.get(field) {
+                    value[field] = v.clone();
+                }
+            }
+            value["hash"] = json!(hash(&json!([content, value["examples"], value["blocks"]])));
+        }
+        value["static_features"] = json!({"characters":content.chars().count(),"bytes":content.len(),"variable_count":variables.len(),"example_count":value["examples"].as_array().map_or(0,Vec::len)});
         sqlx::query("INSERT INTO entities(id,kind,body,created_at) VALUES(?,'prompt_version',?,?)")
             .bind(value["id"].as_str())
             .bind(value.to_string())

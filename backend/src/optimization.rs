@@ -25,6 +25,9 @@ fn validate_optimization_workflow(manifest: &Value) -> Result<()> {
 impl AppState {
     pub async fn new_session(&self, body: Value, key: Option<&str>) -> Result<Value> {
         match body["mode"].as_str().unwrap_or("manual") {
+            "automatic" if body.get("snapshot_id").is_some() => {
+                self.new_task_session(body, key).await
+            }
             "automatic" => self.new_automatic_session(body, key).await,
             "manual" | "manual_candidate_validation" => self.new_manual_session(body, key).await,
             _ => Err(AppError::bad(
@@ -416,19 +419,30 @@ impl AppState {
         Ok(agent_calls + judge_calls)
     }
 
-    async fn automatic_calls_used(&self, session: &Value) -> Result<u64> {
+    pub(crate) async fn automatic_calls_used(&self, session: &Value) -> Result<u64> {
         let mut count = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM control_calls WHERE owner_kind='session' AND owner_id=?",
         )
         .bind(session["id"].as_str())
         .fetch_one(&self.db)
         .await?;
-        for run_id in session["run_ids"]
+        let persisted = self
+            .entity("session", session["id"].as_str().unwrap())
+            .await?;
+        let run_ids: HashSet<_> = session["run_ids"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-        {
+            .chain(
+                persisted["run_ids"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            )
+            .collect();
+        for run_id in run_ids {
             count += self
                 .optimization_run_calls(&self.run(run_id).await?)
                 .await?;
@@ -436,7 +450,7 @@ impl AppState {
         Ok(count as u64)
     }
 
-    async fn automatic_save(&self, session: &Value) -> Result<bool> {
+    pub(crate) async fn automatic_save(&self, session: &Value) -> Result<bool> {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         let current: String =
             sqlx::query_scalar("SELECT body FROM entities WHERE kind='session' AND id=?")
@@ -452,6 +466,7 @@ impl AppState {
         }
         // new_run links its ledger entry in the same transaction that creates the run.
         let mut saved = session.clone();
+        saved["revision"] = json!(current["revision"].as_u64().unwrap_or(0) + 1);
         for run_id in current["run_ids"].as_array().into_iter().flatten() {
             if !saved["run_ids"].as_array().unwrap().contains(run_id) {
                 saved["run_ids"]
@@ -529,6 +544,7 @@ impl AppState {
         self.check_connector_account(&baseline["manifest"]["connector"])
             .await?;
         self.check_connector_account(&optimizer).await?;
+        self.validate_connector_role(&optimizer, "optimizer")?;
         let max_rounds = body["max_rounds"]
             .as_u64()
             .filter(|n| (1..=20).contains(n))
@@ -668,7 +684,7 @@ impl AppState {
         Ok(session)
     }
 
-    fn spawn_optimization(&self, session_id: String) {
+    pub(crate) fn spawn_optimization(&self, session_id: String) {
         if !WORKERS
             .get_or_init(|| Mutex::new(HashSet::new()))
             .lock()
@@ -679,28 +695,75 @@ impl AppState {
         }
         let state = self.clone();
         tokio::spawn(async move {
-            if let Err(error) = state.automatic_controller(&session_id).await {
-                tracing::error!(session_id=%session_id,error=%error,"optimization controller failed");
-                if let Ok(mut session) = state.entity("session", &session_id).await {
-                    if session["status"] == "cancelled" {
-                        let _ = state.settle_automatic_cancel(&session).await;
-                        WORKERS.get().unwrap().lock().unwrap().remove(&session_id);
-                        return;
+            loop {
+                if let Err(error) = state.automatic_controller(&session_id).await {
+                    tracing::error!(session_id=%session_id,error=%error,"optimization controller failed");
+                    if let Ok(mut session) = state.entity("session", &session_id).await {
+                        if session["status"] == "cancelled" {
+                            let _ = state.settle_automatic_cancel(&session).await;
+                            WORKERS.get().unwrap().lock().unwrap().remove(&session_id);
+                            return;
+                        }
+                        if let Ok(used) = state.automatic_calls_used(&session).await {
+                            session["calls_used"] = json!(used);
+                        }
+                        let task = session["entry_mode"] == "task";
+                        // This typed error is raised by preflight, before a call/run is recorded.
+                        // Token refresh failures returned by adapters remain terminal ledger entries.
+                        let waiting_auth = task && error.1 == "openai_account_required";
+                        let unknown = task && error.1.contains("outcome_unknown");
+                        session["status"] = json!(if waiting_auth {
+                            "waiting_auth"
+                        } else if unknown {
+                            "outcome_unknown"
+                        } else {
+                            "failed"
+                        });
+                        if !waiting_auth {
+                            session["stage"] = json!("stopped");
+                        }
+                        session["stop_reason"] = if waiting_auth {
+                            Value::Null
+                        } else {
+                            json!(if unknown {
+                                "outcome_unknown"
+                            } else {
+                                "infrastructure_failed"
+                            })
+                        };
+                        session["decision"] = json!("unavailable");
+                        session["decision_reason"] = json!(error.1);
+                        session["finished_at"] = if waiting_auth {
+                            Value::Null
+                        } else {
+                            json!(now())
+                        };
+                        if waiting_auth {
+                            session["resume_policy"] = json!("preflight_only");
+                        } else {
+                            session["calls_reserved"] = json!(0);
+                        }
+                        let _ = state.automatic_save(&session).await;
                     }
-                    if let Ok(used) = state.automatic_calls_used(&session).await {
-                        session["calls_used"] = json!(used);
-                    }
-                    session["status"] = json!("failed");
-                    session["stage"] = json!("stopped");
-                    session["stop_reason"] = json!("infrastructure_failed");
-                    session["decision"] = json!("unavailable");
-                    session["decision_reason"] = json!(error.1);
-                    session["finished_at"] = json!(now());
-                    session["calls_reserved"] = json!(0);
-                    let _ = state.automatic_save(&session).await;
+                }
+                WORKERS.get().unwrap().lock().unwrap().remove(&session_id);
+                // A resume can become visible just before this worker releases ownership.
+                // Release first, then either adopt the resumed checkpoint or let its new worker run.
+                let resumed = state
+                    .entity("session", &session_id)
+                    .await
+                    .is_ok_and(|session| session["status"] == "running");
+                if !resumed
+                    || !WORKERS
+                        .get()
+                        .unwrap()
+                        .lock()
+                        .unwrap()
+                        .insert(session_id.clone())
+                {
+                    break;
                 }
             }
-            WORKERS.get().unwrap().lock().unwrap().remove(&session_id);
         });
     }
 
@@ -730,11 +793,14 @@ impl AppState {
                 .await?
                 .ok_or_else(AppError::missing)?;
         let mut session: Value = serde_json::from_str(&body).unwrap();
-        if terminal(session["status"].as_str().unwrap_or("")) {
+        if terminal(session["status"].as_str().unwrap_or(""))
+            || session["status"] == "outcome_unknown"
+        {
             tx.commit().await?;
             return Ok(session);
         }
         session["status"] = json!("cancelled");
+        session["revision"] = json!(session["revision"].as_u64().unwrap_or(0) + 1);
         session["stage"] = json!("stopped");
         session["stop_reason"] = json!("user_cancelled");
         session["decision"] = json!("unavailable");
@@ -779,7 +845,7 @@ impl AppState {
         Ok(())
     }
 
-    async fn automatic_wait_run(&self, session_id: &str, run_id: &str) -> Result<Value> {
+    pub(crate) async fn automatic_wait_run(&self, session_id: &str, run_id: &str) -> Result<Value> {
         loop {
             let run = self.run(run_id).await?;
             let session = self.entity("session", session_id).await?;
@@ -819,6 +885,10 @@ impl AppState {
                     self.settle_automatic_cancel(&session).await?;
                 }
                 return Ok(());
+            }
+            if session["entry_mode"] == "task" {
+                self.task_controller_step(session).await?;
+                continue;
             }
             session["calls_used"] = json!(self.automatic_calls_used(&session).await?);
             if !session["stop_reason"].is_null() {

@@ -2,7 +2,197 @@ use crate::{AppError, Result, hash, id, now};
 use crate::{AppState, validation};
 use serde_json::{Value, json};
 use sqlx::Row;
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::Notify;
+
+const DEFAULT_CONCURRENCY: u64 = 2;
+const MODEL_PARAMETERS: &[&str] = &[
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "max_output_tokens",
+    "max_tokens",
+    "max_completion_tokens",
+    "n",
+    "best_of",
+    "frequency_penalty",
+    "presence_penalty",
+    "seed",
+    "stop",
+    "response_format",
+    "output_format",
+    "logprobs",
+    "top_logprobs",
+    "logit_bias",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "reasoning",
+    "reasoning_effort",
+    "thinking",
+    "generation_config",
+    "generationConfig",
+    "verbosity",
+    "system",
+    "stream",
+    "store",
+];
+
+// All roles and connector aliases share an account limit in this backend instance.
+// The process lock already ensures that only one backend owns a data directory.
+#[derive(Clone, Default)]
+pub(crate) struct ModelLimits(Arc<Mutex<HashMap<String, Arc<AccountLimit>>>>);
+
+struct AccountLimit {
+    state: Mutex<(usize, usize)>, // Active calls and the strictest declared limit.
+    changed: Notify,
+}
+
+struct ModelPermit(Arc<AccountLimit>);
+
+impl Drop for ModelPermit {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.0 -= 1;
+        drop(state);
+        self.0.changed.notify_waiters();
+    }
+}
+
+fn account_key(connector: &Value) -> String {
+    if connector["type"] == "openai_oauth" {
+        return format!(
+            "openai_oauth:{}",
+            connector["account_id"].as_str().unwrap_or("")
+        );
+    }
+    if let Some(reference) = connector["secret_env"].as_str().filter(|s| !s.is_empty()) {
+        // Use only the secret reference; never read credentials to calculate a key.
+        return format!("private_http:credential:{}", hash(&json!(reference)));
+    }
+    let origin = reqwest::Url::parse(connector["endpoint"].as_str().unwrap_or(""))
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_default();
+    format!("private_http:origin:{origin}")
+}
+
+pub(crate) fn connector_pools(connector: &Value) -> Value {
+    if !is_model_connector(connector) {
+        return json!([]);
+    }
+    connector
+        .get("pools")
+        .cloned()
+        .unwrap_or_else(|| json!(["target", "optimizer"]))
+}
+
+pub(crate) fn validate_connector_options(connector: &mut Value) -> Result<()> {
+    let pools = connector_pools(connector);
+    let entries = pools
+        .as_array()
+        .filter(|p| !p.is_empty() && p.len() <= 2)
+        .ok_or_else(|| AppError::bad("invalid_model_pools", "pools 须包含 target 或 optimizer"))?;
+    if entries
+        .iter()
+        .any(|p| !matches!(p.as_str(), Some("target" | "optimizer")))
+        || (entries.len() == 2 && entries[0] == entries[1])
+    {
+        return Err(AppError::bad(
+            "invalid_model_pools",
+            "模型池只能为 target、optimizer，且不得重复",
+        ));
+    }
+    validate_model_parameters(connector)?;
+    let max = connector
+        .get("limits")
+        .map(|limits| {
+            limits
+                .as_object()
+                .filter(|object| object.keys().all(|k| k == "max_concurrency"))
+                .and_then(|_| {
+                    limits
+                        .get("max_concurrency")
+                        .map(Value::as_u64)
+                        .unwrap_or(Some(DEFAULT_CONCURRENCY))
+                })
+        })
+        .unwrap_or(Some(DEFAULT_CONCURRENCY))
+        .filter(|n| (1..=32).contains(n))
+        .ok_or_else(|| {
+            AppError::bad(
+                "invalid_model_limits",
+                "limits 仅接受 max_concurrency，范围为 1–32",
+            )
+        })?;
+    connector["pools"] = pools;
+    connector["parameters"] = json!({});
+    connector["limits"] = json!({"max_concurrency":max});
+    Ok(())
+}
+
+pub(crate) fn validate_model_parameters(value: &Value) -> Result<()> {
+    for container in ["parameters", "model_parameters"] {
+        if let Some(parameters) = value.get(container) {
+            if !parameters
+                .as_object()
+                .is_some_and(|values| values.is_empty())
+            {
+                return Err(AppError::bad(
+                    "unsupported_model_parameter",
+                    format!("当前适配器不支持 {container} 中的模型参数"),
+                ));
+            }
+        }
+    }
+    if let Some(parameter) = MODEL_PARAMETERS
+        .iter()
+        .find(|parameter| value.get(**parameter).is_some())
+    {
+        return Err(AppError::bad(
+            "unsupported_model_parameter",
+            format!("当前适配器不支持设置 {parameter}"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn connector_capabilities(connector: &Value) -> Value {
+    let oauth = connector["type"] == "openai_oauth";
+    let model = is_model_connector(connector);
+    let pools = connector_pools(connector);
+    let mut roles = Vec::new();
+    if pools
+        .as_array()
+        .is_some_and(|p| p.contains(&json!("target")))
+    {
+        roles.push("target");
+    }
+    if pools
+        .as_array()
+        .is_some_and(|p| p.contains(&json!("optimizer")))
+    {
+        roles.extend(["analyzer", "initializer", "optimizer"]);
+    }
+    if model {
+        roles.push("judge");
+    }
+    json!({
+        "connector_id":connector["id"],"provider":if oauth {"openai"} else {connector["type"].as_str().unwrap_or("unknown")},
+        "protocol":if oauth {"responses_sse"} else if model {"private_http"} else {"replay"},
+        "model_id":connector["model"],"account_id":connector["account_id"],"pools":pools,"roles":roles,
+        "capabilities":{"text_inference":model,"structured_output":if model {json!("json_text_parsed")} else {Value::Null},
+            "native_json_schema":false,"context_window":null,"streaming":oauth,
+            "usage_report":if oauth {json!("reported_when_available")} else {Value::Null}},
+        "supported_parameters":[],"forced_parameters":if oauth {json!({"stream":true,"store":false})} else {json!({})},
+        "limits":{"max_concurrency":connector["limits"]["max_concurrency"].as_u64().unwrap_or(DEFAULT_CONCURRENCY),"scope":"shared_account","policy":"strictest_account_declaration","requests_per_minute":null},
+        "source":"adapter_contract","checked_at":null,"provider_verified":false
+    })
+}
 
 pub(crate) fn is_model_connector(connector: &Value) -> bool {
     matches!(
@@ -14,6 +204,244 @@ pub(crate) fn is_model_connector(connector: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{Json, Router, routing::post};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn pool_and_parameter_validation_is_explicit_and_legacy_safe() {
+        let mut legacy = json!({"id":"legacy","type":"private_http"});
+        validate_connector_options(&mut legacy).unwrap();
+        assert_eq!(legacy["pools"], json!(["target", "optimizer"]));
+        assert_eq!(legacy["limits"]["max_concurrency"], 2);
+        for fields in [
+            json!({"pools":[]}),
+            json!({"pools":["judge"]}),
+            json!({"pools":["target","target"]}),
+            json!({"limits":{"max_concurrency":0}}),
+            json!({"limits":{"requests_per_minute":5}}),
+            json!({"parameters":{"temperature":1}}),
+            json!({"temperature":0}),
+        ] {
+            let mut connector = legacy.clone();
+            connector
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert!(
+                validate_connector_options(&mut connector).is_err(),
+                "{fields}"
+            );
+        }
+        let capabilities =
+            connector_capabilities(&json!({"type":"openai_oauth","pools":["optimizer"]}));
+        assert_eq!(
+            capabilities["roles"],
+            json!(["analyzer", "initializer", "optimizer", "judge"])
+        );
+        assert_eq!(capabilities["provider_verified"], false);
+        assert_eq!(
+            capabilities["forced_parameters"],
+            json!({"stream":true,"store":false})
+        );
+        assert!(capabilities["checked_at"].is_null());
+        assert_eq!(
+            connector_capabilities(&json!({"type":"replay"}))["roles"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn shared_limit_identity_uses_account_or_credential_reference_instead_of_model_role() {
+        let target = json!({"id":"a","type":"openai_oauth","account_id":"shared","model":"target","pools":["target"]});
+        let optimizer = json!({"id":"b","type":"openai_oauth","account_id":"shared","model":"optimizer","pools":["optimizer"]});
+        assert_eq!(account_key(&target), account_key(&optimizer));
+        assert_ne!(
+            account_key(&target),
+            account_key(&json!({"type":"openai_oauth","account_id":"other"}))
+        );
+        assert_eq!(
+            account_key(
+                &json!({"type":"private_http","secret_env":"TEST_ONLY_REF","endpoint":"https://one.invalid"})
+            ),
+            account_key(
+                &json!({"type":"private_http","secret_env":"TEST_ONLY_REF","endpoint":"https://two.invalid"})
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn roles_are_checked_before_control_call_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open(dir.path()).await.unwrap();
+        let connector = json!({"type":"private_http","pools":["target"]});
+        assert!(state.validate_connector_role(&connector, "target").is_ok());
+        assert!(state.validate_connector_role(&connector, "judge").is_ok());
+        let error = state
+            .controlled_call(
+                "session",
+                "owner",
+                "initializer",
+                &connector,
+                &json!({"idempotency_key":"a"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.1, "connector_role_not_allowed");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM control_calls")
+                .fetch_one(&state.db)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn private_http_keeps_scalar_and_null_results_distinct_from_missing_output() {
+        let stub = Router::new().route(
+            "/model",
+            post(|Json(body): Json<Value>| async move {
+                Json(if body["input"] == "missing" {
+                    json!({})
+                } else {
+                    json!({"output":body["input"]})
+                })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/model", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, stub).await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open(dir.path()).await.unwrap();
+        state
+            .put("session", &json!({"id":"owner","status":"running"}))
+            .await
+            .unwrap();
+        let connector = json!({"type":"private_http","endpoint":endpoint,"timeout_ms":1000});
+        for (index, value) in [json!(7), json!(false), Value::Null, json!("missing")]
+            .into_iter()
+            .enumerate()
+        {
+            let call = state.controlled_call("session","owner","optimizer",&connector,&json!({"operation":"generate","idempotency_key":format!("scalar-{index}"),"input":value})).await.unwrap();
+            if value == "missing" {
+                assert_eq!(call["status"], "failed");
+                assert!(
+                    call["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains("response_path missing")
+                );
+            } else {
+                assert_eq!(call["status"], "succeeded");
+                assert_eq!(call["output"], value);
+            }
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn shared_account_queue_checks_cancellation_and_does_not_send_queued_request() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let (captured, signal, unblock) = (requests.clone(), entered.clone(), release.clone());
+        let stub = Router::new().route(
+            "/model",
+            post(move |Json(body): Json<Value>| {
+                let (captured, signal, unblock) =
+                    (captured.clone(), signal.clone(), unblock.clone());
+                async move {
+                    assert!(body.get("_owner_id").is_none());
+                    captured.fetch_add(1, Ordering::SeqCst);
+                    signal.notify_one();
+                    unblock.notified().await;
+                    Json(json!({"output":{"content":"fixture"}}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/model", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, stub).await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open(dir.path()).await.unwrap();
+        for owner in ["first", "second"] {
+            state
+                .put("session", &json!({"id":owner,"status":"running"}))
+                .await
+                .unwrap();
+        }
+        let first = json!({"id":"first-model","type":"private_http","endpoint":endpoint,"limits":{"max_concurrency":1},"timeout_ms":5000});
+        let mut second = first.clone();
+        second["id"] = json!("second-model");
+        second["limits"]["max_concurrency"] = json!(2);
+        state.put("connector", &first).await.unwrap();
+        state.put("connector", &second).await.unwrap();
+        let first_state = state.clone();
+        let call = tokio::spawn(async move {
+            first_state
+                .controlled_call(
+                    "session",
+                    "first",
+                    "optimizer",
+                    &first,
+                    &json!({"idempotency_key":"a","operation":"propose_prompt","input":{}}),
+                )
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+        let second_state = state.clone();
+        let queued = tokio::spawn(async move {
+            second_state
+                .controlled_call(
+                    "session",
+                    "second",
+                    "initializer",
+                    &second,
+                    &json!({"idempotency_key":"b","operation":"initialize_prompt","input":{}}),
+                )
+                .await
+                .unwrap()
+        });
+        for _ in 0..100 {
+            if sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM control_calls WHERE owner_id='second'",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap()
+                == 1
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        state
+            .put("session", &json!({"id":"second","status":"cancelled"}))
+            .await
+            .unwrap();
+        let cancelled = tokio::time::timeout(Duration::from_secs(2), queued)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            cancelled["error"]
+                .as_str()
+                .unwrap()
+                .contains("owner_cancelled")
+        );
+        assert_eq!(cancelled["raw"]["request_sent"], false);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        release.notify_one();
+        assert_eq!(call.await.unwrap()["status"], "succeeded");
+        server.abort();
+    }
 
     #[tokio::test]
     async fn pre_send_guard_observes_cancellation_after_authorization_wait_for_all_owners() {
@@ -34,6 +462,14 @@ mod tests {
                     .1,
                 "owner_cancelled"
             );
+            for status in ["waiting_auth", "waiting_review", "outcome_unknown", "draft"] {
+                owner["status"] = json!(status);
+                state.put(kind, &owner).await.unwrap();
+                assert!(
+                    state.check_model_request_active(&request).await.is_err(),
+                    "{status}"
+                );
+            }
         }
         let run = json!({"id":"child","status":"running","optimization_session_id":null});
         sqlx::query("INSERT INTO runs(id,status,body,request_hash,cancel_requested,created_at) VALUES('child','running',?,'fixture',0,?)")
@@ -95,16 +531,102 @@ where
                     .ok_or_else(AppError::missing)?;
             let state: Value = serde_json::from_str(&body)
                 .map_err(|_| AppError::bad("corrupt_owner", "任务状态无效"))?;
-            Ok(
-                ["completed", "failed", "cancelled", "cancelling", "stopping"]
-                    .contains(&state["status"].as_str().unwrap_or("")),
-            )
+            Ok(!matches!(
+                state["status"].as_str(),
+                Some("running" | "validating")
+            ))
         }
         _ => Err(AppError::bad("invalid_control_owner", "模型调用归属非法")),
     }
 }
 
 impl AppState {
+    pub(crate) fn validate_connector_role(&self, connector: &Value, role: &str) -> Result<()> {
+        let role = if role == "proposer" {
+            "optimizer"
+        } else {
+            role
+        };
+        if !connector_capabilities(connector)["roles"]
+            .as_array()
+            .is_some_and(|roles| roles.contains(&json!(role)))
+        {
+            return Err(AppError::bad(
+                "connector_role_not_allowed",
+                format!("连接器未分配给 {role} 角色所需的模型池"),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn acquire_model_permit(
+        &self,
+        connector: &Value,
+        request: &Value,
+    ) -> Result<ModelPermit> {
+        self.check_model_request_active(request).await?;
+        let key = account_key(connector);
+        let mut max = connector["limits"]["max_concurrency"]
+            .as_u64()
+            .unwrap_or(DEFAULT_CONCURRENCY);
+        // A second connector cannot bypass the stricter limit of the same account.
+        for existing in self.list("connector").await? {
+            if is_model_connector(&existing) && account_key(&existing) == key {
+                max = max.min(
+                    existing["limits"]["max_concurrency"]
+                        .as_u64()
+                        .unwrap_or(DEFAULT_CONCURRENCY),
+                );
+            }
+        }
+        let limiter = {
+            let mut limits = self
+                .model_limits
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            limits
+                .entry(key)
+                .or_insert_with(|| {
+                    Arc::new(AccountLimit {
+                        state: Mutex::new((0, max as usize)),
+                        changed: Notify::new(),
+                    })
+                })
+                .clone()
+        };
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_millis(connector["timeout_ms"].as_u64().unwrap_or(30_000));
+        loop {
+            self.check_model_request_active(request).await?;
+            let available = {
+                let mut state = limiter.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.1 = state.1.min(max as usize);
+                if state.0 < state.1 {
+                    state.0 += 1;
+                    true
+                } else {
+                    false
+                }
+            };
+            if available {
+                let permit = ModelPermit(limiter);
+                self.check_model_request_active(request).await?;
+                return Ok(permit);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(AppError::conflict(
+                    "model_concurrency_timeout",
+                    "等待共享账户调用额度超时，未发出请求",
+                ));
+            }
+            tokio::select! {
+                _ = limiter.changed.notified() => {},
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {},
+            }
+        }
+    }
+
     pub(crate) async fn check_model_request_active(&self, request: &Value) -> Result<()> {
         let (kind, owner) = match (
             request["_owner_kind"].as_str(),
@@ -145,6 +667,43 @@ impl AppState {
         connector: &Value,
         request: &Value,
     ) -> (Value, Value, Option<String>, bool) {
+        if !is_model_connector(connector) {
+            return (
+                Value::Null,
+                Value::Null,
+                Some("unsupported_model_connector".into()),
+                false,
+            );
+        }
+        let validation = async {
+            let mut options = connector.clone();
+            validate_connector_options(&mut options)?;
+            validate_model_parameters(request)?;
+            if request.get("model").is_some() {
+                return Err(AppError::bad(
+                    "unsupported_model_parameter",
+                    "模型标识由冻结连接器确定，不能在请求中覆盖",
+                ));
+            }
+            self.validate_connector_role(
+                connector,
+                request["_model_role"].as_str().unwrap_or("target"),
+            )?;
+            self.check_connector_account(connector).await?;
+            self.acquire_model_permit(connector, request).await
+        }
+        .await;
+        let _permit = match validation {
+            Ok(permit) => permit,
+            Err(error) => {
+                return (
+                    Value::Null,
+                    json!({"request_sent":false,"model_called":false}),
+                    Some(format!("{}: {}", error.1, error.2)),
+                    false,
+                );
+            }
+        };
         match connector["type"].as_str() {
             Some("private_http") => self.invoke_http(connector, request).await,
             Some("openai_oauth") => self.invoke_openai(connector, request).await,
@@ -171,6 +730,8 @@ impl AppState {
                 "评分与候选生成需要模型连接器",
             ));
         }
+        self.validate_connector_role(connector, role)?;
+        validate_model_parameters(request)?;
         let key = request["idempotency_key"]
             .as_str()
             .filter(|k| !k.is_empty() && k.len() <= 300)
@@ -212,10 +773,13 @@ impl AppState {
         tx.commit().await?;
         let mut wire_request = request.clone();
         wire_request["idempotency_key"] = json!(external_key);
-        if connector["type"] == "openai_oauth" {
-            wire_request["_owner_kind"] = json!(owner_kind);
-            wire_request["_owner_id"] = json!(owner_id);
-        }
+        wire_request["_owner_kind"] = json!(owner_kind);
+        wire_request["_owner_id"] = json!(owner_id);
+        wire_request["_model_role"] = json!(if role == "proposer" {
+            "optimizer"
+        } else {
+            role
+        });
         let (output, raw, error, retryable) = self.invoke_model(connector, &wire_request).await;
         body["status"] = json!(if error
             .as_ref()
@@ -258,6 +822,13 @@ impl AppState {
         request: &Value,
     ) -> (Value, Value, Option<String>, bool) {
         let endpoint = connector["endpoint"].as_str().unwrap_or("");
+        // These fields are local authorization metadata, not provider input.
+        let mut payload = request.clone();
+        if let Some(object) = payload.as_object_mut() {
+            object.remove("_owner_kind");
+            object.remove("_owner_id");
+            object.remove("_model_role");
+        }
         let mut http = self
             .client
             .post(endpoint)
@@ -268,7 +839,7 @@ impl AppState {
                 "Idempotency-Key",
                 request["idempotency_key"].as_str().unwrap(),
             )
-            .json(request);
+            .json(&payload);
         if let Some(env) = connector["secret_env"].as_str() {
             match std::env::var(env) {
                 Ok(secret) => http = http.bearer_auth(secret),
@@ -281,6 +852,14 @@ impl AppState {
                     );
                 }
             }
+        }
+        if let Err(error) = self.check_model_request_active(request).await {
+            return (
+                Value::Null,
+                json!({"request_sent":false,"model_called":false}),
+                Some(error.1),
+                false,
+            );
         }
         match http.send().await {
             Ok(mut response) => {
@@ -338,15 +917,11 @@ impl AppState {
                     &raw,
                     connector["response_path"].as_str().unwrap_or("output"),
                 ) {
-                    Some(output)
-                        if output.is_string() || output.is_object() || output.is_array() =>
-                    {
-                        (output.clone(), raw, None, false)
-                    }
+                    Some(output) => (output.clone(), raw, None, false),
                     _ => (
                         Value::Null,
                         raw,
-                        Some("invalid_output: response_path missing or unsupported output".into()),
+                        Some("invalid_output: response_path missing".into()),
                         false,
                     ),
                 }
