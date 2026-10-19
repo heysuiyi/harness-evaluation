@@ -338,6 +338,12 @@ pub async fn connector(
     Json(body): Json<Value>,
 ) -> Result<(StatusCode, Json<Value>)> {
     project(&p)?;
+    let value = build_connector(&s, &body).await?;
+    s.put("connector", &value).await?;
+    Ok((StatusCode::CREATED, Json(value)))
+}
+
+async fn build_connector(s: &AppState, body: &Value) -> Result<Value> {
     if body["type"] == "openai_oauth" {
         crate::connectors::validate_model_parameters(&body)?;
         let name = required(&body, "name")?;
@@ -379,32 +385,28 @@ pub async fn connector(
         let mut value = json!({"id":id(),"version_id":id(),"name":name,"type":"openai_oauth","account_id":account_id,"model":model,"timeout_ms":timeout,"accepts_prompt":true,"created_at":now()});
         copy_connector_options(&body, &mut value)?;
         s.check_connector_account(&value).await?;
-        s.put("connector", &value).await?;
-        return Ok((StatusCode::CREATED, Json(value)));
+        return Ok(value);
     }
-    if body["type"] != "private_http" {
-        return Err(AppError::bad(
-            "connector_type",
-            "仅支持新增 private_http 或 openai_oauth 连接器",
-        ));
+    if !matches!(
+        body["type"].as_str(),
+        Some("private_http" | "chat_completions")
+    ) {
+        return Err(AppError::bad("connector_type", "不支持此连接器类型"));
     }
     crate::connectors::validate_model_parameters(&body)?;
-    let endpoint = required(&body, "endpoint")?;
-    let name = required(&body, "name")?;
-    let url = reqwest::Url::parse(endpoint)
-        .map_err(|_| AppError::bad("invalid_endpoint", "endpoint 须为 HTTP(S) URL"))?;
-    if !["http", "https"].contains(&url.scheme())
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.query().is_some()
+    if ["secret_ref", "access_token", "secret"]
+        .iter()
+        .any(|key| body.get(*key).is_some())
     {
         return Err(AppError::bad(
-            "invalid_endpoint",
-            "URL 不得包含凭证、查询参数或片段",
+            "unexpected_credentials",
+            "密钥只能通过后端环境变量配置",
         ));
     }
+    let api_key = crate::credentials::input_key(&body)?;
+    let endpoint = required(&body, "endpoint")?;
+    let name = required(&body, "name")?;
+    crate::connectors::validate_http_endpoint(endpoint)?;
     let response_path = body["response_path"].as_str().unwrap_or("output");
     if !response_path
         .split('.')
@@ -439,9 +441,28 @@ pub async fn connector(
         ));
     }
     let mut value = json!({"id":id(),"version_id":id(),"name":name,"type":"private_http","endpoint":endpoint,"response_path":response_path,"secret_env":secret,"timeout_ms":timeout,"accepts_prompt":true,"created_at":now()});
+    if body["type"] == "chat_completions" {
+        let model = required(&body, "model")?;
+        let provider = required(&body, "provider")?;
+        if model.len() > 200
+            || name.len() > 200
+            || !matches!(provider, "deepseek" | "qwen" | "custom")
+        {
+            return Err(AppError::bad(
+                "invalid_model_connector",
+                "服务商、名称或模型标识无效",
+            ));
+        }
+        value["type"] = json!("chat_completions");
+        value["model"] = json!(model);
+        value["provider"] = json!(provider);
+        value.as_object_mut().unwrap().remove("response_path");
+    }
     copy_connector_options(&body, &mut value)?;
-    s.put("connector", &value).await?;
-    Ok((StatusCode::CREATED, Json(value)))
+    if let Some(key) = api_key {
+        value["secret_ref"] = json!(s.save_model_key(endpoint, &key)?);
+    }
+    Ok(value)
 }
 
 async fn all_runs(s: &AppState) -> Result<Vec<Value>> {
@@ -724,4 +745,79 @@ pub async fn resume_session(
     Ok(Json(session_view(
         s.resume_task_session(&key, &body).await?,
     )))
+}
+
+pub async fn connector_models(
+    State(s): State<AppState>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    let mut input = body.clone();
+    if let Some(key) = body["connector_id"].as_str() {
+        let saved = s.entity("connector", key).await?;
+        input.as_object_mut().unwrap().remove("connector_id");
+        if body.get("api_key").is_none() {
+            if saved["endpoint"] != body["endpoint"] {
+                return Err(AppError::bad(
+                    "credential_endpoint_changed",
+                    "修改 API 地址后须重新填写密钥",
+                ));
+            }
+            if let Some(secret) = s.model_key(&saved)? {
+                input["api_key"] = json!(secret);
+            }
+        }
+    }
+    Ok(Json(s.chat_models(&input).await?))
+}
+
+pub async fn update_connector(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    let old = s.entity("connector", &key).await?;
+    let expected = required(&body, "expected_version_id")?;
+    if old["version_id"] != expected {
+        return Err(AppError::conflict(
+            "connector_conflict",
+            "配置已被修改，请重新打开后编辑",
+        ));
+    }
+    if old["type"] == "replay" || old["type"] != body["type"] {
+        return Err(AppError::bad("connector_type", "不能修改连接器类型"));
+    }
+    if old["type"] == "openai_oauth" && old["account_id"] != body["account_id"] {
+        return Err(AppError::bad(
+            "oauth_account_changed",
+            "请连接原账户后修改此模型配置",
+        ));
+    }
+    let mut input = body.clone();
+    if body.get("api_key").is_none() && old["secret_env"].is_string() {
+        input["secret_env"] = old["secret_env"].clone();
+    }
+    if body.get("api_key").is_none()
+        && old["secret_ref"].is_string()
+        && old["endpoint"] != body["endpoint"]
+    {
+        return Err(AppError::bad(
+            "credential_endpoint_changed",
+            "修改 API 地址后须重新填写密钥",
+        ));
+    }
+    let mut value = build_connector(&s, &input).await?;
+    value["id"] = old["id"].clone();
+    value["created_at"] = old["created_at"].clone();
+    if body.get("api_key").is_none() && old["secret_ref"].is_string() {
+        value["secret_ref"] = old["secret_ref"].clone();
+    }
+    let changed = sqlx::query("UPDATE entities SET body=? WHERE kind='connector' AND id=? AND json_extract(body,'$.version_id')=?")
+        .bind(value.to_string()).bind(&key).bind(expected).execute(&s.db).await?;
+    if changed.rows_affected() != 1 {
+        return Err(AppError::conflict(
+            "connector_conflict",
+            "配置已被修改，请重新打开后编辑",
+        ));
+    }
+    Ok(Json(value))
 }

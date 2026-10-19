@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 mod api;
 mod connectors;
+mod credentials;
 mod data_workspace;
 mod document_import;
 mod evaluation;
@@ -273,6 +274,8 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
         .route("/openai/oauth/login/{id}/cancel", post(api::oauth_cancel))
         .route("/openai/oauth/logout", post(api::oauth_logout))
         .route("/openai/models", get(api::oauth_models))
+        .route("/connectors/models", post(api::connector_models))
+        .route("/connectors/{id}", post(api::update_connector))
         .route("/projects", get(api::projects))
         .route("/projects/{project}/overview", get(api::overview))
         .route(

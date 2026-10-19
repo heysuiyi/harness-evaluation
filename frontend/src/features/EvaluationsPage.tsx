@@ -217,7 +217,7 @@ function CreateSuiteModal({
               <option value="">确定性规则</option>
               {connectors.data
                 .filter((connector) =>
-                  ["private_http", "openai_oauth"].includes(connector.type),
+                  ["private_http", "openai_oauth", "chat_completions"].includes(connector.type),
                 )
                 .map((connector) => (
                   <option key={connector.id} value={connector.id}>

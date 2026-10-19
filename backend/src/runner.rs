@@ -141,7 +141,10 @@ impl AppState {
             self.check_connector_account(&manifest["evaluation_suite"]["judge"]["connector"])
                 .await?;
         }
-        if frozen_connector["type"] == "private_http" {
+        if matches!(
+            frozen_connector["type"].as_str(),
+            Some("private_http" | "chat_completions")
+        ) {
             if let Some(env) = frozen_connector["secret_env"].as_str() {
                 if std::env::var(env).ok().is_none_or(|s| s.is_empty()) {
                     return Err(AppError::bad(

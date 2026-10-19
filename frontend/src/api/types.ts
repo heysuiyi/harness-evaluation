@@ -85,9 +85,12 @@ export interface Workflow {
   versions: WorkflowVersion[];
 }
 export interface Connector {
+  version_id: string;
+  secret_ref?: string;
   id: string;
   name: string;
-  type: "replay" | "private_http" | "openai_oauth";
+  type: "replay" | "private_http" | "openai_oauth" | "chat_completions";
+  provider?: "deepseek" | "qwen" | "custom";
   endpoint?: string;
   response_path?: string;
   timeout_ms?: number;

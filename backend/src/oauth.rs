@@ -1,3 +1,4 @@
+use crate::credentials::{protect, unprotect};
 use crate::{AppError, Result};
 use axum::{
     Router,
@@ -1066,87 +1067,6 @@ fn write_vault(path: &Path, vault: &Vault) -> Result<()> {
         .map_err(|_| storage_error())?;
     temporary.persist(path).map_err(|_| storage_error())?;
     Ok(())
-}
-
-#[cfg(windows)]
-fn protect(bytes: &[u8]) -> Result<Vec<u8>> {
-    dpapi(bytes, false)
-}
-#[cfg(windows)]
-fn unprotect(bytes: &[u8]) -> Result<Vec<u8>> {
-    dpapi(bytes, true)
-}
-
-#[cfg(windows)]
-fn dpapi(bytes: &[u8], decrypt: bool) -> Result<Vec<u8>> {
-    use windows_sys::Win32::{
-        Foundation::LocalFree,
-        Security::Cryptography::{
-            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-        },
-    };
-    if bytes.len() > u32::MAX as usize {
-        return Err(storage_error());
-    }
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: bytes.len() as u32,
-        pbData: bytes.as_ptr() as *mut u8,
-    };
-    let mut output = CRYPT_INTEGER_BLOB {
-        cbData: 0,
-        pbData: std::ptr::null_mut(),
-    };
-    // DPAPI uses the current Windows user, with no UI and no machine-wide decryption flag.
-    let success = unsafe {
-        if decrypt {
-            CryptUnprotectData(
-                &input,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        } else {
-            CryptProtectData(
-                &input,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        }
-    };
-    if success == 0 {
-        return Err(storage_error());
-    }
-    let result =
-        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
-    unsafe {
-        LocalFree(output.pbData.cast());
-    }
-    Ok(result)
-}
-
-#[cfg(unix)]
-fn protect(bytes: &[u8]) -> Result<Vec<u8>> {
-    Ok(bytes.to_vec())
-}
-#[cfg(unix)]
-fn unprotect(bytes: &[u8]) -> Result<Vec<u8>> {
-    Ok(bytes.to_vec())
-}
-
-#[cfg(not(any(unix, windows)))]
-fn protect(_: &[u8]) -> Result<Vec<u8>> {
-    Err(storage_error())
-}
-#[cfg(not(any(unix, windows)))]
-fn unprotect(_: &[u8]) -> Result<Vec<u8>> {
-    Err(storage_error())
 }
 
 #[cfg(test)]

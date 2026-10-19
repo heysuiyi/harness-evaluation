@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ExternalLink, Network, Plus, Radio, RefreshCw } from "lucide-react";
-import { dateTime, message, post, projectPath, shortId, stringify } from "../api/client";
+import { api, dateTime, message, post, projectPath, shortId, stringify } from "../api/client";
 import type {
   Connector,
   ConnectorCapabilities,
@@ -20,9 +20,12 @@ import {
   StatusBadge,
 } from "../components/ui";
 
+const providerNames = { deepseek: "DeepSeek", qwen: "通义千问 Qwen", custom: "其他兼容服务" };
+
 const connectorTypeNames = {
   replay: "离线回放",
-  private_http: "私有 HTTP",
+  private_http: "自定义 HTTP Agent",
+  chat_completions: "模型 API",
   openai_oauth: "OpenAI OAuth",
 };
 
@@ -33,6 +36,7 @@ export function ConnectorsPage({ onChanged }: { onChanged?: () => Promise<void> 
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
   const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<Connector | null>(null);
   const [pool, setPool] = useState("target");
   const [selectedConnector, setSelectedConnector] = useState<Connector | null>(null);
   const capabilities = useResource<ConnectorCapabilities | null>(selectedConnector ? `/connectors/${selectedConnector.id}/capabilities` : null, null);
@@ -114,7 +118,7 @@ export function ConnectorsPage({ onChanged }: { onChanged?: () => Promise<void> 
   return (
     <>
       <PageHeader title="模型">
-        <button className="button primary" onClick={() => setOpen(true)}>
+        <button className="button primary" onClick={() => { setEditing(null); setOpen(true); }}>
           <Plus size={16} />
           新建模型配置
         </button>
@@ -253,7 +257,7 @@ export function ConnectorsPage({ onChanged }: { onChanged?: () => Promise<void> 
                     )}
                   </span>
                   <span className="type-tag">
-                    {connectorTypeNames[item.type]}
+                    {item.type === "chat_completions" ? providerNames[item.provider ?? "custom"] : connectorTypeNames[item.type]}
                   </span>
                 </div>
                 <h2>{item.name}</h2>
@@ -278,9 +282,9 @@ export function ConnectorsPage({ onChanged }: { onChanged?: () => Promise<void> 
                         <dd>{item.endpoint ?? "本地"}</dd>
                       </div>
                       <div>
-                        <dt>响应路径</dt>
+                        <dt>{item.type === "chat_completions" ? "模型 ID" : "响应路径"}</dt>
                         <dd className="mono">
-                          {item.response_path ??
+                          {item.type === "chat_completions" ? item.model : item.response_path ??
                             (item.type === "replay" ? "—" : "output")}
                         </dd>
                       </div>
@@ -292,14 +296,14 @@ export function ConnectorsPage({ onChanged }: { onChanged?: () => Promise<void> 
                       {item.timeout_ms ? `${item.timeout_ms} ms` : "—"}
                     </dd>
                   </div>
-                  {item.type === "private_http" && (
+                  {(item.type === "private_http" || item.type === "chat_completions") && (
                     <div>
-                      <dt>凭据环境变量</dt>
-                      <dd className="mono">{item.secret_env || "—"}</dd>
+                      <dt>API 密钥</dt>
+                      <dd className="mono">{item.secret_ref ? "已保存" : item.secret_env ? "环境变量" : "未配置"}</dd>
                     </div>
                   )}
                 </dl>
-                <button className="button small" onClick={() => setSelectedConnector(item)}>查看能力</button>
+                <div className="connector-actions"><button className="button small" onClick={() => setSelectedConnector(item)}>查看能力</button>{item.type !== "replay" && <button className="button small" onClick={() => { setEditing(item); setOpen(true); }}>修改</button>}</div>
               </article>
             ))}
           </div>
@@ -321,10 +325,12 @@ export function ConnectorsPage({ onChanged }: { onChanged?: () => Promise<void> 
         </div>
       </Modal>}
       {open && (
-        <CreateConnectorModal
+        <ConnectorModal
+          initial={editing}
           account={oauth.data?.status === "connected" ? oauth.data.account : null}
           onClose={() => setOpen(false)}
-          onCreated={async () => {
+          onCreated={async (created) => {
+            setPool((created.pools ?? ["target", "optimizer"]).includes(pool as "target" | "optimizer") ? pool : created.pools?.[0] ?? "all");
             setOpen(false);
             await connectors.refresh();
             await onChanged?.();
@@ -335,40 +341,70 @@ export function ConnectorsPage({ onChanged }: { onChanged?: () => Promise<void> 
   );
 }
 
-function CreateConnectorModal({
+function ConnectorModal({
+  initial,
   account,
   onClose,
   onCreated,
 }: {
+  initial?: Connector | null;
   account: OpenAiOAuthState["account"];
   onClose: () => void;
-  onCreated: () => Promise<void>;
+  onCreated: (created: Connector) => Promise<void>;
 }) {
-  const [type, setType] = useState<"private_http" | "openai_oauth">(
-    account ? "openai_oauth" : "private_http",
+  const [type, setType] = useState<"private_http" | "openai_oauth" | "chat_completions">(
+    initial && initial.type !== "replay" ? initial.type : account ? "openai_oauth" : "chat_completions",
   );
-  const [name, setName] = useState("");
-  const [model, setModel] = useState("");
-  const [pools, setPools] = useState<("target" | "optimizer")[]>(["target", "optimizer"]);
+  const [model, setModel] = useState(initial?.model ?? "");
+  const [pools, setPools] = useState<("target" | "optimizer")[]>(initial?.pools ?? ["target", "optimizer"]);
   const models = useResource<OpenAiModel[]>(
     type === "openai_oauth" && account
       ? `/openai/models?account_id=${encodeURIComponent(account.id)}`
       : null,
     [],
   );
-  const [endpoint, setEndpoint] = useState("");
-  const [responsePath, setResponsePath] = useState("output");
-  const [secretEnv, setSecretEnv] = useState("");
-  const [timeout, setTimeoutValue] = useState(account ? 120000 : 30000);
+  const [provider, setProvider] = useState<"deepseek" | "qwen" | "custom">(initial?.provider ?? "deepseek");
+  const [endpoint, setEndpoint] = useState(initial?.endpoint ?? "https://api.deepseek.com/chat/completions");
+  const [responsePath, setResponsePath] = useState(initial?.response_path ?? "output");
+  const [apiKey, setApiKey] = useState("");
+  const [timeout, setTimeoutValue] = useState(initial?.timeout_ms ?? 120000);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => setModel(""), [account?.id]);
+  const catalogRequest = useRef<AbortController | null>(null);
+  const catalogKey = JSON.stringify([type, provider, endpoint, apiKey]);
+  const [catalog, setCatalog] = useState<{ key: string; loading: boolean; items: OpenAiModel[]; error: string; loaded: boolean } | null>(null);
+  const currentCatalog = catalog?.key === catalogKey ? catalog : null;
+  useEffect(() => {
+    setCatalog(null);
+    return () => {
+      catalogRequest.current?.abort();
+      catalogRequest.current = null;
+    };
+  }, [catalogKey]);
+  async function fetchModels() {
+    catalogRequest.current?.abort();
+    const controller = new AbortController();
+    catalogRequest.current = controller;
+    setCatalog({ key: catalogKey, loading: true, items: [], error: "", loaded: false });
+    try {
+      const items = await api<OpenAiModel[]>("/connectors/models", {
+        method: "POST",
+        signal: controller.signal,
+        body: JSON.stringify({ endpoint, ...(initial ? { connector_id: initial.id } : {}), ...(apiKey ? { api_key: apiKey } : {}) }),
+      });
+      if (!controller.signal.aborted) setCatalog({ key: catalogKey, loading: false, items, error: "", loaded: true });
+    } catch (cause) {
+      if (!controller.signal.aborted) setCatalog({ key: catalogKey, loading: false, items: [], error: message(cause), loaded: false });
+    }
+  }
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError("");
     try {
       if (!pools.length) throw new Error("至少选择一个模型池");
+      let created: Connector;
       if (type === "openai_oauth") {
         if (!account) throw new Error("OpenAI 账户未连接");
         if (
@@ -377,8 +413,9 @@ function CreateConnectorModal({
           !models.data.some((item) => item.id === model)
         )
           throw new Error("请选择可用模型");
-        await post<Connector>(`${projectPath}/connectors`, {
-          name,
+        created = await post<Connector>(initial ? `/connectors/${initial.id}` : `${projectPath}/connectors`, {
+          ...(initial ? { expected_version_id: initial.version_id } : {}),
+          name: model.trim(),
           type,
           account_id: account.id,
           model,
@@ -389,17 +426,19 @@ function CreateConnectorModal({
         const url = new URL(endpoint);
         if (!["http:", "https:"].includes(url.protocol))
           throw new Error("端点必须使用 HTTP 或 HTTPS");
-        await post<Connector>(`${projectPath}/connectors`, {
-          name,
+        created = await post<Connector>(initial ? `/connectors/${initial.id}` : `${projectPath}/connectors`, {
+          ...(initial ? { expected_version_id: initial.version_id } : {}),
+          name: type === "chat_completions" ? model.trim() : url.host,
           type,
           pools,
           endpoint,
-          response_path: responsePath,
-          ...(secretEnv ? { secret_env: secretEnv } : {}),
+          ...(type === "chat_completions" ? { provider, model: model.trim() } : { response_path: responsePath }),
+          ...(apiKey ? { api_key: apiKey } : {}),
           timeout_ms: timeout,
         });
       }
-      await onCreated();
+      if (!created.id || created.model !== (type === "private_http" ? undefined : model.trim())) throw new Error("服务未返回有效的模型配置，请刷新列表核对");
+      await onCreated(created);
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -407,32 +446,41 @@ function CreateConnectorModal({
     }
   }
   return (
-    <Modal title="新建模型配置" onClose={onClose}>
+    <Modal title={initial ? "修改模型配置" : "新建模型配置"} onClose={onClose}>
       <form onSubmit={(event) => void submit(event)}>
         <div className="modal-body">
           <ErrorNotice>{error}</ErrorNotice>
           <Field label="类型">
             <select
               value={type}
+              disabled={Boolean(initial)}
               onChange={(event) => {
                 const value = event.target.value as typeof type;
                 setType(value);
-                setTimeoutValue(value === "openai_oauth" ? 120000 : 30000);
+                setTimeoutValue(value === "private_http" ? 30000 : 120000);
+                setModel("");
+                setEndpoint(value === "chat_completions" ? "https://api.deepseek.com/chat/completions" : "");
+                setProvider("deepseek");
+                setApiKey("");
                 setError("");
               }}
             >
-              <option value="private_http">私有 HTTP</option>
+              <option value="chat_completions">模型 API</option>
+              <option value="private_http">自定义 HTTP Agent</option>
               <option value="openai_oauth">OpenAI OAuth</option>
             </select>
           </Field>
-          <Field label="名称">
-            <input
-              required
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              autoFocus
-            />
-          </Field>
+          {type === "chat_completions" && <Field label="服务商">
+            <select value={provider} onChange={(event) => {
+              const value = event.target.value as typeof provider;
+              setProvider(value);
+              setModel("");
+              setEndpoint(value === "deepseek" ? "https://api.deepseek.com/chat/completions" : value === "qwen" ? "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions" : "");
+              setApiKey("");
+            }}>
+              {Object.entries(providerNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </Field>}
           <div className="strategy-options" role="group" aria-label="模型池">
             {(["target", "optimizer"] as const).map((value) => <label key={value} className="checkbox-field">
               <input type="checkbox" checked={pools.includes(value)} onChange={(event) => setPools(event.target.checked ? [...pools, value] : pools.filter((item) => item !== value))} />
@@ -481,7 +529,7 @@ function CreateConnectorModal({
             </>
           ) : (
             <>
-              <Field label="HTTP 端点">
+              <Field label={type === "chat_completions" ? "API 地址（含 /chat/completions）" : "HTTP 端点"}>
                 <input
                   required
                   type="url"
@@ -489,21 +537,37 @@ function CreateConnectorModal({
                   onChange={(event) => setEndpoint(event.target.value)}
                 />
               </Field>
-              <Field label="响应路径">
+              {type === "private_http" && <Field label="响应路径">
                 <input
                   required
                   value={responsePath}
                   onChange={(event) => setResponsePath(event.target.value)}
                 />
-              </Field>
-              <Field label="凭据环境变量名">
+              </Field>}
+              <Field label={initial?.secret_ref || initial?.secret_env ? "API 密钥（留空保留）" : "API 密钥"}>
                 <input
-                  value={secretEnv}
-                  onChange={(event) => setSecretEnv(event.target.value)}
-                  pattern="[A-Za-z_][A-Za-z0-9_]*"
-                  autoComplete="off"
+                  value={apiKey}
+                  onChange={(event) => setApiKey(event.target.value)}
+                  type="password"
+                  autoComplete="new-password"
+                  spellCheck={false}
                 />
               </Field>
+              {type === "chat_completions" && <div className="field">
+                <div className="field-line">
+                  <label htmlFor="api-model-id">模型 ID</label>
+                  <button type="button" className="button small" disabled={!endpoint.trim() || currentCatalog?.loading} onClick={() => void fetchModels()}>
+                    <RefreshCw size={13} />{currentCatalog?.loading ? "获取中" : "获取模型列表"}
+                  </button>
+                </div>
+                <input id="api-model-id" required value={model} maxLength={200} onChange={(event) => setModel(event.target.value)} />
+                {Boolean(currentCatalog?.items.length) && <select aria-label="已获取的模型" value={currentCatalog?.items.some((item) => item.id === model) ? model : ""} onChange={(event) => { if (event.target.value) setModel(event.target.value); }}>
+                  <option value="">选择模型（{currentCatalog?.items.length}）</option>
+                  {currentCatalog?.items.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
+                </select>}
+                {currentCatalog?.loaded && currentCatalog.items.length === 0 && <span role="status">未返回模型</span>}
+                <ErrorNotice>{currentCatalog?.error}</ErrorNotice>
+              </div>}
             </>
           )}
           <Field label="超时（ms）">
@@ -531,7 +595,7 @@ function CreateConnectorModal({
                   (!account || models.loading || Boolean(models.error) || !model))
               }
             >
-              {busy ? "创建中" : "创建"}
+              {busy ? "保存中" : initial ? "保存" : "创建"}
             </button>
           </div>
         </div>

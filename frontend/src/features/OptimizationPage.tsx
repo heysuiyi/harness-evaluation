@@ -458,7 +458,7 @@ function CreateOptimizationModal({
   );
   const optimizers = connectors.data.filter(
     (connector) =>
-      ["private_http", "openai_oauth"].includes(connector.type) &&
+      ["private_http", "openai_oauth", "chat_completions"].includes(connector.type) &&
       connector.accepts_prompt && (!connector.pools || connector.pools.includes("optimizer")),
   );
   const [mode, setMode] = useState("manual");

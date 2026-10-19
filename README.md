@@ -131,3 +131,11 @@ AGENTS.md       界面、复用与实现约束
 ```
 
 原始规划入口见 [docs/README.md](docs/README.md)。本地版本未实现团队身份、权限和外部部署入口，不作为共享服务交付。
+
+### DeepSeek / Qwen 模型 API
+
+在“设置 → 模型与账户 → 新建模型配置”选择“模型 API”，选择服务商并填写模型 ID。API 地址为完整 Chat Completions 地址；Qwen 默认使用北京区域，可按账户区域修改。在“API 密钥”密码框填写密钥；获取列表时临时使用，点击创建后由后端独立保存，Windows 使用当前用户 DPAPI 加密。配置和历史快照只保存凭据引用，不回显密钥。旧环境变量配置仍兼容。模型 ID 按服务商账户实际可用模型填写，不预设可用性。
+
+协议参考：[DeepSeek](https://api-docs.deepseek.com/api/create-chat-completion/)、[Qwen](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope)。当前适配非流式文本 Chat Completions；评分与提示词生成要求返回纯 JSON 对象。原 `private_http` 配置继续使用自定义 Agent 请求协议，不自动迁移历史配置。
+
+模型 API 配置支持“获取模型列表”：后端将 API 地址末尾的 `/chat/completions` 替换为 `/models`，使用填写的密钥执行 GET 请求，不创建模型配置或发起推理。成功后可从列表选取模型 ID，也可手动输入；目录返回不代表该模型一定支持当前文本调用或具有调用权限。接口不支持、鉴权失败或列表为空时不填充虚构模型。参考 [DeepSeek 模型列表接口](https://api-docs.deepseek.com/zh-cn/api/list-models/)。
