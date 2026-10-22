@@ -1,3 +1,4 @@
+import { useWorkspace } from "./workspace/WorkspaceContext";
 import { useEffect } from "react";
 import { Link } from "react-router-dom";
 import { number, shortId, stringify } from "../api/client";
@@ -20,9 +21,10 @@ const featureNames: Record<string, string> = {
 };
 
 export function OptimizationTaskDetails({ session }: { session: Optimization }) {
+  const { groupPath } = useWorkspace();
   const runId = session.incumbent_run_id || session.baseline_run_id;
   const aggregated = session.incumbent_optimization;
-  const run = useResource<RunDetail | null>(runId && !aggregated ? `/runs/${runId}` : null, null);
+  const run = useResource<RunDetail | null>(runId && !aggregated ? `${groupPath}/runs/${runId}` : null, null);
   useEffect(() => {
     if (runId) void run.refresh();
   }, [runId, session.status, session.stage, session.rounds_used, run.refresh]);

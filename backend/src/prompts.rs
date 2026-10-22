@@ -13,7 +13,7 @@ fn version_record(
     let variables = validation::variables(content)?;
     let mut value = json!({"id":id(),"prompt_id":prompt_id,"number":number,"content":content,"parent_id":parent,
         "change_reason":reason,"variables":variables,"hash":hash(&json!(content)),"origin":origin,"created_at":now()});
-    if origin.starts_with("optimizer:") || origin.starts_with("initializer:") {
+    if origin.starts_with("optimizer:") || origin.starts_with("initializer:") || origin == "copy" {
         for field in ["blocks", "patch", "examples"] {
             if let Some(v) = body.get(field) {
                 value[field] = v.clone();
@@ -27,9 +27,29 @@ fn version_record(
 
 impl AppState {
     pub(crate) async fn create_prompt(&self, body: &Value) -> Result<Value> {
+        let group = body
+            .get("experiment_group_id")
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| AppError::bad("invalid_group", "实验组 ID 须为字符串"))
+            })
+            .transpose()?;
+        if let Some(group) = group {
+            self.group(group).await?;
+        }
         let name = validation::required(body, "name")?;
         let prompt_id = id();
-        let version = version_record(&prompt_id, body, "manual", 1, Value::Null)?;
+        let version = version_record(
+            &prompt_id,
+            body,
+            if body["source_version_id"].is_string() {
+                "copy"
+            } else {
+                "manual"
+            },
+            1,
+            Value::Null,
+        )?;
         let prompt = json!({"id":prompt_id,"name":name,"current_version_id":version["id"],"created_at":now()});
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         for (kind, value) in [("prompt", &prompt), ("prompt_version", &version)] {
@@ -40,6 +60,9 @@ impl AppState {
                 .bind(value["created_at"].as_str())
                 .execute(&mut *tx)
                 .await?;
+        }
+        if let Some(group) = group {
+            crate::experiment_groups::own(&mut tx, group, "prompt", &prompt_id).await?;
         }
         tx.commit().await?;
         let mut detail = prompt;

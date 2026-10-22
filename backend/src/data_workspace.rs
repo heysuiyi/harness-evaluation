@@ -53,7 +53,11 @@ async fn read_entity(
     .transpose()
 }
 
-async fn put_entity(tx: &mut Transaction<'_, Sqlite>, kind: &str, body: &Value) -> Result<()> {
+pub(crate) async fn put_entity(
+    tx: &mut Transaction<'_, Sqlite>,
+    kind: &str,
+    body: &Value,
+) -> Result<()> {
     sqlx::query("INSERT INTO entities(id,kind,body,created_at) VALUES(?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body")
         .bind(body["id"].as_str()).bind(kind).bind(body.to_string()).bind(body["created_at"].as_str().unwrap_or(&now()))
         .execute(&mut **tx).await?;
@@ -84,10 +88,14 @@ pub async fn append_inputs(
     Path(key): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>> {
+    s.guard_resource_write("dataset", &key, &body).await?;
     let expected = revision(&body)?;
     let kind = body["content_kind"].as_str().unwrap_or("input").to_owned();
     if kind != "input" {
-        return Err(AppError::bad("content_kind", "独立标杆已移除，请使用输入数据及对应预期答案"));
+        return Err(AppError::bad(
+            "content_kind",
+            "独立标杆已移除，请使用输入数据及对应预期答案",
+        ));
     }
     let explicit_kind = body.get("content_kind").is_some();
     let additions = parse_inputs(body).await?;
@@ -124,17 +132,25 @@ pub async fn move_item(
     Path(key): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>> {
+    s.guard_resource_write("dataset", &key, &body).await?;
     let expected = revision(&body)?;
     let destination = validation::required(&body, "destination_id")?;
     if destination == key {
         return Err(AppError::bad("same_group", "请选择其他分组"));
     }
+    s.guard_resource_write("dataset", destination, &body)
+        .await?;
     let destination_revision = body["destination_revision"]
         .as_u64()
         .ok_or_else(|| AppError::bad("expected_revision", "缺少目标分组修订"))?;
     let field = match body["content_kind"].as_str() {
         Some("input") => "samples",
-        _ => return Err(AppError::bad("content_kind", "独立标杆已移除，请使用输入数据及对应预期答案")),
+        _ => {
+            return Err(AppError::bad(
+                "content_kind",
+                "独立标杆已移除，请使用输入数据及对应预期答案",
+            ));
+        }
     };
     let item_id = validation::required(&body, "item_id")?;
     let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -174,6 +190,7 @@ pub async fn pair_references(
     Path(key): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>> {
+    s.guard_resource_write("dataset", &key, &body).await?;
     let expected = revision(&body)?;
     let document_mode = body.get("documents").is_some();
     let references = if let Some(documents) = body.get("documents") {
@@ -380,6 +397,7 @@ pub async fn prepare(
     Path(key): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<(StatusCode, Json<Value>)> {
+    s.guard_resource_write("dataset", &key, &body).await?;
     let expected = revision(&body)?;
     let mode = body["split_mode"]
         .as_str()
@@ -432,7 +450,7 @@ pub async fn workspace(State(s): State<AppState>, Path(key): Path<String>) -> Re
     }
 }
 
-fn validate_workspace_value(value: &Value, depth: usize) -> Result<()> {
+pub(crate) fn validate_workspace_value(value: &Value, depth: usize) -> Result<()> {
     if depth > 24 {
         return Err(AppError::bad("workspace_depth", "工作区配置嵌套过深"));
     }

@@ -401,12 +401,18 @@ mod aggregation_tests {
 
     #[test]
     fn prompt_only_contract_renders_without_hidden_instructions() {
-        let contract = crate::task_data::normalize_task_contract(&json!({"bindings": {"article": "/article"}})).unwrap();
+        let contract = crate::task_data::normalize_task_contract(
+            &json!({"bindings": {"article": "/article"}}),
+        )
+        .unwrap();
         assert_eq!(contract["schema_version"], 2);
         assert!(contract.get("objective").is_none());
         let version = json!({"content": "摘要：{{article}}", "examples": []});
         let input = json!({"article": "原文"});
-        assert_eq!(render_task_prompt(&version, &input, &json!({}), &contract).unwrap(), "摘要：原文");
+        assert_eq!(
+            render_task_prompt(&version, &input, &json!({}), &contract).unwrap(),
+            "摘要：原文"
+        );
         let legacy = json!({"schema_version": 1, "objective": "旧目标", "bindings": {}});
         let historical = render_task_prompt(&version, &input, &json!({}), &legacy).unwrap();
         assert!(historical.contains("固定任务约束"));
@@ -822,7 +828,10 @@ impl AppState {
             Value::Null
         };
         if contract["schema_version"] == 2 && initial.is_null() {
-            return Err(AppError::bad("missing_initial_prompt", "请填写或选择初始提示词"));
+            return Err(AppError::bad(
+                "missing_initial_prompt",
+                "请填写或选择初始提示词",
+            ));
         }
         let strategy = if let Some(key) = body["strategy_version_id"].as_str() {
             self.entity("strategy_version", key).await?
@@ -875,6 +884,7 @@ impl AppState {
     }
 
     pub async fn preview_task_session(&self, body: &Value) -> Result<Value> {
+        self.validate_group_request(body).await?;
         let plan = self.prepare_task_session(body).await?;
         let mut warnings = Vec::new();
         if plan["calibration_status"] == "uncalibrated" && evaluation::uses_judge(&plan["suite"]) {
@@ -1005,6 +1015,11 @@ impl AppState {
             session["expected_current_version_id"] =
                 serde_json::from_str::<Value>(&current).unwrap()["current_version_id"].clone();
         }
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT id FROM experiment_groups WHERE dataset_id=?")
+                .bind(plan["snapshot"]["dataset_id"].as_str())
+                .fetch_optional(&mut *tx)
+                .await?;
         entities.push(("session", session.clone()));
         for (kind, value) in entities {
             sqlx::query("INSERT OR IGNORE INTO entities(id,kind,body,created_at) VALUES(?,?,?,?)")
@@ -1014,6 +1029,10 @@ impl AppState {
                 .bind(now())
                 .execute(&mut *tx)
                 .await?;
+            if let Some(group) = &owner {
+                crate::experiment_groups::own(&mut tx, group, kind, value["id"].as_str().unwrap())
+                    .await?;
+            }
         }
         tx.commit().await?;
         self.spawn_optimization(session_id);

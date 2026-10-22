@@ -1,3 +1,4 @@
+import { useWorkspace } from "./workspace/WorkspaceContext";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -58,6 +59,7 @@ import {
   Stat,
   StatusBadge,
   statusName,
+  statusTone,
 } from "../components/ui";
 import { MetricTable } from "../components/MetricTable";
 import { JudgeEvidence } from "../components/JudgeEvidence";
@@ -71,7 +73,8 @@ const kinds: Record<string, string> = {
 };
 
 export function RunsPage() {
-  const runs = useResource<Run[]>(`${projectPath}/runs`, []);
+  const { groupPath } = useWorkspace();
+  const runs = useResource<Run[]>(`${groupPath}/runs`, []);
   const [params, setParams] = useSearchParams();
   const create = params.get("create") === "1";
   const status = params.get("status") ?? "";
@@ -232,12 +235,13 @@ function CreateRunModal({
   onClose: () => void;
   onCreated: (run: Run) => void;
 }) {
-  const datasets = useResource<Dataset[]>(`${projectPath}/datasets`, []);
-  const workflows = useResource<Workflow[]>(`${projectPath}/workflows`, []);
-  const prompts = useResource<Prompt[]>(`${projectPath}/prompts`, []);
+  const { groupPath } = useWorkspace();
+  const datasets = useResource<Dataset[]>(`${groupPath}/datasets`, []);
+  const workflows = useResource<Workflow[]>(`${groupPath}/workflows`, []);
+  const prompts = useResource<Prompt[]>(`${groupPath}/prompts`, []);
   const connectors = useResource<Connector[]>(`${projectPath}/connectors`, []);
   const suites = useResource<EvaluationSuite[]>(
-    `${projectPath}/evaluation-suites`,
+    `${groupPath}/evaluation-suites`,
     [],
   );
   const [snapshots, setSnapshots] = useState<
@@ -259,7 +263,7 @@ function CreateRunModal({
     setSnapshotLoading(true);
     void Promise.all(
       datasets.data.map(async (dataset) => {
-        const detail = await api<DatasetDetail>(`/datasets/${dataset.id}`);
+        const detail = await api<DatasetDetail>(`${groupPath}/datasets/${dataset.id}`);
         return detail.snapshots.map((item) => ({
           ...item,
           dataset_name: dataset.name,
@@ -307,7 +311,7 @@ function CreateRunModal({
     setBusy(true);
     setError("");
     try {
-      const run = await api<Run>(`${projectPath}/runs`, {
+      const run = await api<Run>(`${groupPath}/runs`, {
         method: "POST",
         headers: { "Idempotency-Key": key.current },
         body: JSON.stringify({
@@ -479,6 +483,7 @@ function CreateRunModal({
 }
 
 export function RunDetailPage() {
+  const { groupPath } = useWorkspace();
   const { id } = useParams<{ id: string }>();
   const [runState, setRun] = useState<RunDetail | null>(null);
   const run = runState?.id === id ? runState : null;
@@ -497,7 +502,7 @@ export function RunDetailPage() {
   const fetchRun = useCallback(async () => {
     if (!id || !mounted.current) return;
     try {
-      const result = await api<RunDetail>(`/runs/${id}`);
+      const result = await api<RunDetail>(`${groupPath}/runs/${id}`);
       if (mounted.current && currentId.current === id) {
         setRun((previous) =>
           previous?.id === result.id && previous.revision > result.revision
@@ -512,7 +517,7 @@ export function RunDetailPage() {
     } finally {
       if (mounted.current && currentId.current === id) setLoading(false);
     }
-  }, [id]);
+  }, [id, groupPath]);
   useEffect(() => {
     mounted.current = true;
     setRun(null);
@@ -534,7 +539,7 @@ export function RunDetailPage() {
     }
     setConnection("连接中");
     const stream = new EventSource(
-      `/api/v1/runs/${id}/events?cursor=${cursor.current}`,
+      `/api/v1${groupPath}/runs/${id}/events?cursor=${cursor.current}`,
     );
     let updateTimer: number | undefined;
     stream.onopen = () => setConnection("已连接");
@@ -577,7 +582,7 @@ export function RunDetailPage() {
     setBusy(true);
     setError("");
     try {
-      await post<Run>(`/runs/${id}/cancel`);
+      await post<Run>(`${groupPath}/runs/${id}/cancel`);
       await fetchRun();
     } catch (cause) {
       setError(message(cause));
@@ -591,7 +596,7 @@ export function RunDetailPage() {
     try {
       downloadJson(
         `harness-${id}.json`,
-        await api<unknown>(`/runs/${id}/report`),
+        await api<unknown>(`${groupPath}/runs/${id}/report`),
       );
     } catch (cause) {
       setError(message(cause));
@@ -778,7 +783,7 @@ export function RunDetailPage() {
                                 {item.nodes.map((node) => (
                                   <span
                                     key={node.node_id}
-                                    className={`node-dot node-${node.status}`}
+                                    className="node-dot" data-tone={statusTone(node.status)}
                                     title={`${node.node_id} · ${statusName(node.status)}`}
                                   />
                                 ))}
@@ -876,7 +881,7 @@ function SampleDetailModal({
               onClick={() => setNodeId(item.node_id)}
             >
               {item.node_id}
-              <span className={`node-dot node-${item.status}`} />
+              <span className="node-dot" data-tone={statusTone(item.status)} />
             </button>
           ))}
         </div>

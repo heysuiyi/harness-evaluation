@@ -1,47 +1,12 @@
 import { useState } from "react";
-import { ArrowLeft, Save } from "lucide-react";
-import { Link, Navigate, NavLink, Route, Routes } from "react-router-dom";
+import { Save } from "lucide-react";
 import { useUnsavedDraft } from "../../api/useUnsavedDraft";
 import { ErrorNotice, Field, PageHeader, Panel } from "../../components/ui";
-import { ConnectorsPage } from "../ConnectorsPage";
-import { EvaluationsPage } from "../EvaluationsPage";
-import { OptimizationPage } from "../OptimizationPage";
-import { PromptsPage } from "../PromptsPage";
-import { RunsPage } from "../RunsPage";
-import { WorkflowsPage } from "../WorkflowsPage";
 import { useWorkspace } from "./WorkspaceContext";
 import type { WorkspaceSettings } from "./workspaceState";
 import { operatorNames } from "./optimizationLabels";
 
-const sections = [
-  ["models", "模型管理"], ["optimization", "优化参数"], ["evaluations", "评估方案"],
-  ["workflows", "工作流"], ["prompts", "提示词版本"], ["runs", "运行记录"], ["history", "实验记录"],
-];
-export function WorkspaceSettingsPage() {
-  const last = sessionStorage.getItem("harness:local:last-stage");
-  const returnTo = ["/datasets", "/task", "/optimization", "/results"].includes(last ?? "") ? last! : "/datasets";
-  return <div className="settings-page">
-    <PageHeader title="设置"><Link className="button" to={returnTo}><ArrowLeft size={15} />返回方案</Link></PageHeader>
-    <div className="project-settings-layout">
-      <nav className="project-settings-nav" aria-label="设置分类">
-        {sections.map(([path, title]) => <NavLink key={path} to={"/settings/" + path}>{title}</NavLink>)}
-      </nav>
-      <div className="project-settings-content">
-        <Routes>
-          <Route index element={<Navigate to="models" replace />} />
-          <Route path="models" element={<ConnectorsPage />} />
-          <Route path="optimization" element={<OptimizationDefaults />} />
-          <Route path="evaluations" element={<EvaluationsPage />} />
-          <Route path="workflows" element={<WorkflowsPage />} />
-          <Route path="prompts" element={<PromptsPage />} />
-          <Route path="runs" element={<RunsPage />} />
-          <Route path="history" element={<OptimizationPage />} />
-        </Routes>
-      </div>
-    </div>
-  </div>;
-}
-function OptimizationDefaults() {
+export function OptimizationDefaults() {
   const { settings, updateSettings } = useWorkspace();
   const [value, setValue] = useState<WorkspaceSettings>(() => ({ ...settings, operators: [...settings.operators] }));
   const dirty = JSON.stringify(value) !== JSON.stringify(settings);

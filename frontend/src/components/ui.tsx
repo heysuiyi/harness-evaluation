@@ -1,61 +1,13 @@
-import { useEffect, useId, useRef } from "react";
+import { createPortal } from "react-dom";
+import { createContext, useContext, useEffect, useId } from "react";
 import type { ReactNode } from "react";
 import { AlertCircle, ArrowUpRight, LoaderCircle, X } from "lucide-react";
 import { Link } from "react-router-dom";
+import { animatePageTransition, usePageTransition } from "../app/usePageTransition";
 
-const statuses: Record<string, string> = {
-  created: "已创建",
-  validating: "校验中",
-  queued: "排队中",
-  pending: "待执行",
-  ready: "就绪",
-  running: "运行中",
-  evaluating: "评估中",
-  completed: "已完成",
-  succeeded: "成功",
-  failed: "失败",
-  cancelling: "取消中",
-  cancelled: "已取消",
-  skipped: "已跳过",
-  selected: "已选中",
-  rejected: "已拒绝",
-  active: "已激活",
-  valid: "有效",
-  ok: "通过",
-  invalid: "无效",
-  insufficient: "证据不足",
-  inconclusive: "证据不足",
-  screened_out: "筛选淘汰",
-  review_required: "待复核",
-  unavailable: "不可用",
-  outcome_unknown: "结果未知",
-  unavailable_missing_reference: "参考缺失",
-  proposing: "生成中",
-  proposed: "已生成",
-  not_executed: "未执行",
-  unavailable_scoring: "评分不可用",
-  connected: "已连接",
-  disconnected: "未连接",
-  awaiting_authorization: "待授权",
-  expired: "已过期",
-  error: "错误",
-  waiting_review: "待复核",
-  waiting_auth: "待授权",
-  uncalibrated: "未校准",
-  human_reviewed: "已人工校准",
-  no_improvement: "未改善",
-  unchanged: "无变化",
-  business_failed: "业务未通过",
-  evaluator_failed: "评分失败",
-  reference_missing: "参考答案缺失",
-  not_applicable: "不适用",
-  profiling: "数据量化中",
-  initializing: "提示词初始化中",
-  baselining: "建立基线中",
-  screening: "候选筛选中",
-  final_testing: "独立测试中",
-};
-export const statusName = (status: string) => statuses[status] ?? status;
+import { statusName, statusTone } from "./statusPresentation";
+export { statusName, statusTone } from "./statusPresentation";
+
 export const activeStatuses = [
   "created",
   "validating",
@@ -66,7 +18,7 @@ export const activeStatuses = [
 ];
 export function StatusBadge({ status }: { status: string }) {
   return (
-    <span className={`status status-${status}`}>
+    <span className="status" data-tone={statusTone(status)}>
       <i />
       {statusName(status)}
     </span>
@@ -128,6 +80,8 @@ export function Panel({
     </section>
   );
 }
+export const EmbeddedModalHost = createContext<HTMLElement | null>(null);
+
 export function Modal({
   title,
   children,
@@ -139,11 +93,31 @@ export function Modal({
   onClose: () => void;
   wide?: boolean;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const host = useContext(EmbeddedModalHost);
+  const sectionRef = usePageTransition<HTMLElement>(title, !!host);
+  useEffect(() => {
+    if (!host) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const openedAt = window.location.pathname;
+    sectionRef.current?.querySelector<HTMLButtonElement>("[data-management-back]")?.focus();
+    return () => { requestAnimationFrame(() => {
+      if (previous?.isConnected) previous.focus({ preventScroll:true });
+      if (host.isConnected && window.location.pathname === openedAt) {
+        const parent = host.querySelector<HTMLElement>(":scope > .management-detail:last-child")
+          ?? host.querySelector<HTMLElement>(".management-content");
+        animatePageTransition(parent);
+      }
+    }); };
+  }, [host]);
+  const ref = usePageTransition<HTMLDialogElement>(title, !host);
   const titleId = useId();
   useEffect(() => {
     ref.current?.showModal();
   }, []);
+  if (host) return createPortal(<section ref={sectionRef} className="management-detail" aria-labelledby={titleId}>
+    <div className="modal-heading"><h2 id={titleId}>{title}</h2><button type="button" className="button small" data-management-back onClick={onClose}>返回</button></div>
+    <div className="management-detail-body">{children}</div>
+  </section>, host);
   return (
     <dialog
       ref={ref}

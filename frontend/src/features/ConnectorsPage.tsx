@@ -1,3 +1,4 @@
+import { useUnsavedDraft } from "../api/useUnsavedDraft";
 import { useEffect, useRef, useState } from "react";
 import { ExternalLink, Plus, RefreshCw, Search, Boxes, ChevronRight, KeyRound, SlidersHorizontal } from "lucide-react";
 import { api, dateTime, message, post, projectPath, shortId, stringify } from "../api/client";
@@ -337,6 +338,10 @@ function ConnectorModal({
   const [timeout, setTimeoutValue] = useState(initial?.timeout_ms ?? 3600000);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const initialForm = useRef(JSON.stringify([type,model,provider,endpoint,responsePath,apiKey,timeout]));
+  const dirty = JSON.stringify([type,model,provider,endpoint,responsePath,apiKey,timeout]) !== initialForm.current;
+  useUnsavedDraft(dirty);
+  function closeEditor() { if (!busy && (!dirty || window.confirm("放弃未保存的模型配置？"))) onClose(); }
   const catalogRequest = useRef<AbortController | null>(null);
   const catalogKey = JSON.stringify([type, provider, endpoint, apiKey]);
   const [catalog, setCatalog] = useState<{ key: string; loading: boolean; items: OpenAiModel[]; error: string; loaded: boolean } | null>(null);
@@ -421,7 +426,7 @@ function ConnectorModal({
     }
   }
   return (
-    <Modal title={initial ? "修改模型配置" : "添加模型"} onClose={() => { if (!busy) onClose(); }}>
+    <Modal title={initial ? "修改模型配置" : "添加模型"} onClose={closeEditor}>
       <form onSubmit={(event) => void submit(event)}>
         <fieldset className="modal-body connector-fields" disabled={busy}>
           <ErrorNotice>{error}</ErrorNotice>
@@ -557,7 +562,7 @@ function ConnectorModal({
         <div className="modal-footer">
           <span className="type-tag">{connectorTypeNames[type]}</span>
           <div>
-            <button className="button" type="button" disabled={busy} onClick={onClose}>
+            <button className="button" type="button" disabled={busy} onClick={closeEditor}>
               取消
             </button>
             <button

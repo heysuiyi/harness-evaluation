@@ -1,3 +1,4 @@
+import { useWorkspace } from "./workspace/WorkspaceContext";
 import { useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import {
@@ -45,8 +46,9 @@ const templates: Record<string, { label: string; config: Record<string, unknown>
 };
 
 export function EvaluationsPage() {
+  const { groupPath } = useWorkspace();
   const suites = useResource<EvaluationSuite[]>(
-    `${projectPath}/evaluation-suites`,
+    `${groupPath}/evaluation-suites`,
     [],
   );
   const [create, setCreate] = useState(false);
@@ -150,6 +152,7 @@ function CreateSuiteModal({
   onClose: () => void;
   onCreated: () => Promise<void>;
 }) {
+  const { groupPath } = useWorkspace();
   const connectors = useResource<Connector[]>(`${projectPath}/connectors`, []);
   const [scorer, setScorer] = useState("");
   const [name, setName] = useState("");
@@ -165,7 +168,7 @@ function CreateSuiteModal({
       const parsed = JSON.parse(config) as unknown;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
         throw new Error("配置必须为 JSON 对象");
-      await post<EvaluationSuite>(`${projectPath}/evaluation-suites`, {
+      await post<EvaluationSuite>(`${groupPath}/evaluation-suites`, {
         ...parsed,
         name,
       });

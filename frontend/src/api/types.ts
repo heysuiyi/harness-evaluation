@@ -38,6 +38,7 @@ export interface PromptVersion {
   examples?: unknown[];
 }
 export interface Prompt {
+  group_access?: "owned" | "historical";
   id: string;
   name: string;
   current_version_id: string;

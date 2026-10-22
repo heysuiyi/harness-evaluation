@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ArrowRight, Check, FileText, Plus, Search, Upload } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ApiError, dateTime, message, number, post, projectPath, shortId, stringify } from "../api/client";
+import { ApiError, dateTime, message, number, post, shortId, stringify } from "../api/client";
 import { useResource } from "../api/useResource";
 import type { Dataset, DatasetDetail, Sample, Snapshot } from "../api/types";
 import { Empty, ErrorNotice, Field, Loading, Modal, Panel } from "../components/ui";
@@ -19,22 +19,18 @@ export function DatasetsPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const requestedSample = params.get("sample");
-  const { draft, updateDraft, saveWorkspace } = useWorkspace();
-  const datasets = useResource<CurrentSummary[]>(`${projectPath}/datasets`, []);
+  const { draft, updateDraft, saveWorkspace, groupPath } = useWorkspace();
   const currentId = draft.dataset_id || "local-ungrouped";
-  const detail = useResource<CurrentDataset | null>(currentId ? `/datasets/${currentId}` : null, null);
+  const detail = useResource<CurrentDataset | null>(currentId ? `${groupPath}/datasets/${currentId}` : null, null);
   const [importOpen, setImportOpen] = useState(false);
-  const [createOpen, setCreateOpen] = useState(false);
   const [readingView, setReadingView] = useState("input");
   const [editingSample, setEditingSample] = useState<Sample | null>(null);
-  const [moving, setMoving] = useState<{ id: string; kind: string } | null>(null);
   const [prepareOpen, setPrepareOpen] = useState(false);
   const prepareSequence = useRef(0);
   const prepareToken = prepareSequence.current;
   const [selectedSample, setSelectedSample] = useState("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("");
-  const [error, setError] = useState("");
   const mounted = useRef(false);
   const currentBasis = useRef({ datasetId: currentId, revision: draft.dataset_revision, snapshotId: draft.snapshot_id });
   currentBasis.current = { datasetId: currentId, revision: draft.dataset_revision, snapshotId: draft.snapshot_id };
@@ -59,35 +55,22 @@ export function DatasetsPage() {
     }
   }, [current, draft.snapshot_id, draft.dataset_revision, updateDraft]);
 
-  async function chooseDataset(value: string) {
-    if (value === currentId) return;
-    setSearch(""); setFilter(""); setSelectedSample(""); setError("");
-    const item = datasets.data.find((entry) => entry.id === value);
-    try {
-      updateDraft({ dataset_id: value, snapshot_id: "", dataset_revision: item?.revision ?? 0, standards_confirmed: false });
-    } catch (cause) { setError(message(cause)); }
-  }
   async function changed(item: CurrentSummary) {
     if (!mounted.current || currentBasis.current.datasetId !== currentId) return;
     if (item.id === currentId && currentBasis.current.revision > (item.revision ?? 0)) return;
     updateDraft({ dataset_id: item.id, snapshot_id: "", dataset_revision: item.revision ?? 0, standards_confirmed: false });
     await saveWorkspace();
-    await datasets.refresh();
     if (item.id === currentId) await detail.refresh();
   }
 
   return <div className="data-workspace">
     <div className="data-toolbar">
       <div className="data-toolbar-actions">
-      <button className="button" onClick={() => setCreateOpen(true)}><Plus size={15} />新建分组</button>
-      {!datasets.loading && !detail.loading && current && <button className="button primary" disabled={!current.sample_count} onClick={() => { if (confirmed) navigate("/task"); else { prepareSequence.current++; setPrepareOpen(true); } }}>{confirmed ? "继续：提示词与标准" : "确认数据并继续"}<ArrowRight size={16} /></button>}
+      {!detail.loading && current && <button className="button primary" disabled={!current.sample_count} onClick={() => { if (confirmed) navigate("/task"); else { prepareSequence.current++; setPrepareOpen(true); } }}>{confirmed ? "继续：提示词与标准" : "确认数据并继续"}<ArrowRight size={16} /></button>}
       </div>
     </div>
-    <ErrorNotice>{error || datasets.error || detail.error}</ErrorNotice>
-    {datasets.loading ? <Loading /> : <>
-      {datasets.data.length > 1 && <div className="data-group-tabs" role="group" aria-label="数据分组">
-        {[...datasets.data].sort((a, b) => Number(b.id === "local-ungrouped") - Number(a.id === "local-ungrouped")).map((item) => <button key={item.id} type="button" aria-pressed={currentId === item.id} onClick={() => void chooseDataset(item.id)}>{item.name}</button>)}
-      </div>}
+    <ErrorNotice>{detail.error}</ErrorNotice>
+    <>
       {currentId && detail.loading ? <Loading /> : current ? <>
         <Panel className="data-reader-panel">
           <div className="data-reader">
@@ -110,7 +93,7 @@ export function DatasetsPage() {
             </aside>
             <div className="data-reading-area">
               {sample ? <>
-                <div className="data-reading-heading"><h2>{sampleTitle(sample)}</h2><div className="data-reading-actions"><div className="data-view-segments" role="group" aria-label="阅读视图">{[["input", "输入数据"], ["reference", "预期答案"], ["compare", "对比"]].map(([value, label]) => <button type="button" key={value} aria-pressed={readingView === value} onClick={() => setReadingView(value)}>{label}</button>)}</div>{datasets.data.length > 1 && <button className="button small" onClick={() => setMoving({ id: sample.id, kind: "input" })}>移动到分组</button>}</div></div>
+                <div className="data-reading-heading"><h2>{sampleTitle(sample)}</h2><div className="data-reading-actions"><div className="data-view-segments" role="group" aria-label="阅读视图">{[["input", "输入数据"], ["reference", "预期答案"], ["compare", "对比"]].map(([value, label]) => <button type="button" key={value} aria-pressed={readingView === value} onClick={() => setReadingView(value)}>{label}</button>)}</div></div></div>
                 <div className={readingView === "compare" ? "data-content-pair" : "data-content-single"}>
                   {readingView !== "reference" && <section className="data-content-column"><div className="data-content-heading"><h3>输入数据</h3><span>{Object.keys(sample.input).length} 个字段</span></div><ObjectContent value={sample.input} /></section>}
                   {readingView !== "input" && <section className="data-content-column"><div className="data-content-heading"><h3>预期答案</h3>{hasReference(sample.target) && <button className="button small" onClick={() => setEditingSample(sample)}>编辑预期答案</button>}</div>
@@ -123,11 +106,11 @@ export function DatasetsPage() {
           </div>
         </Panel>
         {(current.snapshots ?? []).length > 0 && <details className="data-history"><summary>已确认版本 · {current.snapshots.length}</summary><div className="table-scroll"><table><thead><tr><th>确认时间</th><th>样本数</th><th>版本 ID</th><th>内容摘要</th></tr></thead><tbody>{current.snapshots.map((item) => <tr key={item.id}><td>{dateTime(item.created_at)}</td><td>{item.sample_count}</td><td className="mono">{shortId(item.id)}</td><td className="mono">{item.hash?.slice(0, 16)}</td></tr>)}</tbody></table></div></details>}
-      </> : <Panel className="data-empty"><FileText size={34} /><h2>{datasets.data.length ? "选择分组" : "尚无分组"}</h2><button className="button primary" onClick={() => setCreateOpen(true)}><Plus size={16} />新建分组</button></Panel>}
-    </>}
-    {createOpen && <CreateGroupModal onClose={() => setCreateOpen(false)} onCreated={async (item) => { await changed(item); setCreateOpen(false); }} />}
+      </> : <Panel className="data-empty"><FileText size={34} /><h2>数据暂不可用</h2></Panel>}
+    </>
+
     {importOpen && current && <ImportModal key={current.id} dataset={current} onReload={detail.refresh} onClose={() => setImportOpen(false)} onImported={async (item) => { await changed(item); setImportOpen(false); }} />}
-    {moving && current && <MoveItemModal dataset={current} groups={datasets.data} item={moving} onClose={() => setMoving(null)} onReload={async () => { await datasets.refresh(); await detail.refresh(); }} onMoved={async (item) => { await changed(item); setMoving(null); }} />}
+
     {editingSample && current && <EditReferenceModal dataset={current} sample={editingSample} onReload={detail.refresh} onClose={() => setEditingSample(null)} onSaved={async (item) => { await changed(item); setEditingSample(null); }} />}
     {prepareOpen && current && <PrepareModal dataset={current} onReload={detail.refresh} onClose={() => { prepareSequence.current++; setPrepareOpen(false); }} onPrepared={async (result) => {
       const basis = currentBasis.current;
@@ -142,36 +125,6 @@ export function DatasetsPage() {
   </div>;
 }
 
-function CreateGroupModal({ onClose, onCreated }: { onClose: () => void; onCreated: (item: CurrentSummary) => Promise<void> }) {
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  async function submit(event: FormEvent) {
-    event.preventDefault(); setBusy(true); setError("");
-    try { await onCreated(await post<CurrentSummary>(`${projectPath}/datasets`, { name: name.trim() })); }
-    catch (cause) { setError(message(cause)); }
-    finally { setBusy(false); }
-  }
-  return <Modal title="新建分组" onClose={() => { if (!busy) onClose(); }}><form onSubmit={(event) => void submit(event)}>
-    <div className="modal-body"><ErrorNotice>{error}</ErrorNotice><Field label="分组名称"><input autoFocus required disabled={busy} value={name} onChange={(event) => setName(event.target.value)} /></Field></div>
-    <div className="modal-footer"><span /><div><button type="button" className="button" disabled={busy} onClick={onClose}>取消</button><button className="button primary" disabled={busy || !name.trim()}>{busy ? "创建中" : "创建"}</button></div></div>
-  </form></Modal>;
-}
-
-function MoveItemModal({ dataset, groups, item, onClose, onMoved, onReload }: { dataset: CurrentDataset; groups: CurrentSummary[]; item: { id: string; kind: string }; onClose: () => void; onMoved: (item: CurrentSummary) => Promise<void>; onReload: () => Promise<void> }) {
-  const [destination, setDestination] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>("");
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    const target = groups.find((group) => group.id === destination);
-    if (!target) return;
-    setBusy(true); setError("");
-    try { await onMoved(await post<CurrentSummary>(`/datasets/${dataset.id}/move`, { expected_revision: dataset.revision ?? 0, destination_id: destination, destination_revision: target.revision ?? 0, item_id: item.id, content_kind: item.kind })); }
-    catch (cause) { setError(cause); } finally { setBusy(false); }
-  }
-  return <Modal title="移动到分组" onClose={() => { if (!busy) onClose(); }}><form onSubmit={(event) => void submit(event)}><div className="modal-body data-import-body"><MutationError error={error} onReload={async () => { await onReload(); setError(""); }} /><Field label="目标分组"><select required disabled={busy} value={destination} onChange={(event) => setDestination(event.target.value)}><option value="">选择分组</option>{groups.filter((group) => group.id !== dataset.id).map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</select></Field></div><div className="modal-footer"><span /><div><button type="button" className="button" disabled={busy} onClick={onClose}>取消</button><button className="button primary" disabled={busy || !destination}>{busy ? "移动中" : "移动"}</button></div></div></form></Modal>;
-}
 
 function DataListSearch({ label, value, onChange, onImport }: { label: string; value: string; onChange: (value: string) => void; onImport: () => void }) {
   return <div className="data-list-toolbar"><div className="search-input"><Search size={15} /><input aria-label={label} placeholder={label} value={value} onChange={(event) => onChange(event.target.value)} /></div><button className="button" onClick={onImport}><Upload size={15} />导入数据</button></div>;
@@ -182,6 +135,7 @@ function ObjectContent({ value }: { value: Record<string, unknown> }) {
 }
 
 function ImportModal({ dataset, onClose, onImported, onReload }: { dataset: CurrentDataset; onClose: () => void; onImported: (item: CurrentSummary) => Promise<void>; onReload: () => Promise<void> }) {
+  const { groupPath } = useWorkspace();
   const [format, setFormat] = useState("text");
   const [text, setText] = useState("");
   const [jsonl, setJsonl] = useState("");
@@ -218,7 +172,7 @@ function ImportModal({ dataset, onClose, onImported, onReload }: { dataset: Curr
       }
       body.expected_revision = dataset.revision ?? 0;
       body.content_kind = "input";
-      const item = await post<CurrentSummary>(`/datasets/${dataset.id}/imports`, body);
+      const item = await post<CurrentSummary>(`${groupPath}/datasets/${dataset.id}/imports`, body);
       await onImported(item);
     } catch (cause) { setError(cause); } finally { setBusy(false); }
   }
@@ -240,6 +194,7 @@ function MappingFields({ label, values, onChange }: { label: string; values: { n
 }
 
 function EditReferenceModal({ dataset, sample, onClose, onSaved, onReload }: { dataset: CurrentDataset; sample: Sample; onClose: () => void; onSaved: (item: CurrentDataset) => Promise<void>; onReload: () => Promise<void> }) {
+  const { groupPath } = useWorkspace();
   const openedRevision = useRef(dataset.revision ?? 0);
   const entries = Object.entries(sample.target);
   const simple = entries.length <= 1 && (entries.length === 0 || typeof entries[0][1] === "string");
@@ -277,7 +232,7 @@ function EditReferenceModal({ dataset, sample, onClose, onSaved, onReload }: { d
         if (!isObject(target)) throw new Error("预期答案必须为 JSON 对象");
         body.references = [{ sample_id: sample.id, target }];
       }
-      await onSaved(await post<CurrentDataset>(`/datasets/${dataset.id}/references`, body));
+      await onSaved(await post<CurrentDataset>(`${groupPath}/datasets/${dataset.id}/references`, body));
     } catch (cause) { setError(cause); } finally { setBusy(false); }
   }
   return <Modal title={`编辑预期答案 · ${sampleTitle(sample)}`} onClose={onClose} wide><form onSubmit={(event) => void save(event)}><div className="modal-body data-import-body"><MutationError error={error} onReload={async () => { await onReload(); setError(""); }} />
@@ -291,13 +246,14 @@ function EditReferenceModal({ dataset, sample, onClose, onSaved, onReload }: { d
 }
 
 function PrepareModal({ dataset, onClose, onPrepared, onReload }: { dataset: CurrentDataset; onClose: () => void; onPrepared: (item: Prepared) => Promise<void>; onReload: () => Promise<void> }) {
+  const { groupPath } = useWorkspace();
   const counts = Object.fromEntries(Object.keys(splitName).map((split) => [split, dataset.samples.filter((sample) => sample.split === split).length]));
   const [mode, setMode] = useState(Object.values(counts).every((value) => value > 0) ? "preserve" : "auto");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>("");
   async function prepare() {
     setBusy(true); setError("");
-    try { await onPrepared(await post<Prepared>(`/datasets/${dataset.id}/prepare`, { expected_revision: dataset.revision ?? 0, split_mode: mode })); }
+    try { await onPrepared(await post<Prepared>(`${groupPath}/datasets/${dataset.id}/prepare`, { expected_revision: dataset.revision ?? 0, split_mode: mode })); }
     catch (cause) { setError(cause); } finally { setBusy(false); }
   }
   return <Modal title="确认数据" onClose={onClose}><div className="modal-body data-import-body"><MutationError error={error} onReload={async () => { await onReload(); setError(""); }} /><div className="data-confirm-summary"><strong>{dataset.name}</strong><span>{dataset.sample_count} 条输入 · {dataset.samples.filter((sample) => hasReference(sample.target)).length} 条已有预期答案</span></div>

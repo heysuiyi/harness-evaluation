@@ -5,11 +5,15 @@ mod credentials;
 mod data_workspace;
 mod document_import;
 mod evaluation;
+mod experiment_groups;
+#[cfg(test)]
+mod experiment_groups_tests;
 mod oauth;
 mod openai;
 mod optimization;
 mod prompts;
 mod runner;
+mod request_records;
 pub mod script_runtime;
 mod strategies;
 mod task_data;
@@ -165,6 +169,7 @@ impl AppState {
             }
             Err(error) => return Err(error),
         }
+        experiment_groups::migrate(&state).await?;
         Ok(state)
     }
     pub async fn entity(&self, kind: &str, entity_id: &str) -> Result<Value> {
@@ -268,6 +273,36 @@ impl AppState {
 
 pub fn router(state: AppState, static_dir: &Path) -> Router {
     let api_routes = Router::new()
+        .route(
+            "/experiment-group-migration",
+            get(experiment_groups::migration_report),
+        )
+        .route("/experiment-groups/{group}/requests", get(request_records::list))
+        .route("/experiment-groups/{group}/requests/{key}", get(request_records::detail))
+        .route(
+            "/experiment-groups",
+            get(experiment_groups::list).post(experiment_groups::create),
+        )
+        .route(
+            "/experiment-groups/{group}/workspace",
+            get(experiment_groups::workspace).post(experiment_groups::save_workspace),
+        )
+        .route(
+            "/experiment-groups/{group}/{collection}",
+            get(experiment_groups::resources).post(experiment_groups::create_resource),
+        )
+        .route(
+            "/experiment-groups/{group}/{collection}/{key}",
+            get(experiment_groups::detail),
+        )
+        .route(
+            "/experiment-groups/{group}/{collection}/{key}/{action}",
+            get(experiment_groups::read_action).post(experiment_groups::action),
+        )
+        .route(
+            "/experiment-groups/{group}/optimization-sessions/preview",
+            post(experiment_groups::preview),
+        )
         .route("/health", get(api::health))
         .route("/openai/oauth", get(api::oauth_status))
         .route("/openai/oauth/login", post(api::oauth_login))

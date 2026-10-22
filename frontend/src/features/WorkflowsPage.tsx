@@ -1,3 +1,4 @@
+import { useWorkspace } from "./workspace/WorkspaceContext";
 import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Check, GitBranch, Plus, Save, Send, Trash2 } from "lucide-react";
 import { dateTime, message, post, projectPath, stringify } from "../api/client";
@@ -65,8 +66,9 @@ function KeyValues({ label, value, onChange }: {
 }
 
 export function WorkflowsPage() {
-  const workflows = useResource<Workflow[]>(`${projectPath}/workflows`, []);
-  const prompts = useResource<Prompt[]>(`${projectPath}/prompts`, []);
+  const { groupPath } = useWorkspace();
+  const workflows = useResource<Workflow[]>(`${groupPath}/workflows`, []);
+  const prompts = useResource<Prompt[]>(`${groupPath}/prompts`, []);
   const [workflowId, setWorkflowId] = useState("");
   const workflow = workflows.data.find((item) => item.id === workflowId) ?? workflows.data[0];
   const [versionId, setVersionId] = useState("");
@@ -190,10 +192,10 @@ export function WorkflowsPage() {
       if (bodyErrors.length) throw new Error(bodyErrors.join("；"));
       const config = parseConfig(draft);
       if (creating) {
-        const result = await post<Workflow>(`${projectPath}/workflows`, { name: creating, ...config });
+        const result = await post<Workflow>(`${groupPath}/workflows`, { name: creating, ...config });
         await workflows.refresh(); setWorkflowId(result.id); setVersionId(result.versions[0].id); setCreating("");
       } else if (workflow) {
-        const result = await post<WorkflowVersion>(`/workflows/${workflow.id}/versions`, config);
+        const result = await post<WorkflowVersion>(`${groupPath}/workflows/${workflow.id}/versions`, config);
         await workflows.refresh(); setVersionId(result.id);
       }
       setOriginal(draft); setSaved(true);

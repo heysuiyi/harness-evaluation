@@ -132,6 +132,87 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn group_session_owns_generated_resources_and_keeps_frozen_history() {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let mut fixture = Fixture::new(false, true, false, false).await;
+    let app = harness_evaluation::router(fixture.state.clone(), fixture._dir.path());
+    async fn post(app: Router, path: &str, body: Value) -> Value {
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1{path}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    }
+    let group = post(
+        app.clone(),
+        "/experiment-groups",
+        json!({"name":"owned experiment"}),
+    )
+    .await;
+    let group_id = group["id"].as_str().unwrap();
+    let prompt = post(
+        app.clone(),
+        &format!("/experiment-groups/{group_id}/prompts"),
+        json!({"name":"owned prompt","content":"baseline {{input}}","change_reason":"initial"}),
+    )
+    .await;
+    let suite=fixture.state.create_evaluation_suite(json!({"experiment_group_id":group_id,"schema_version":2,"name":"owned suite","metrics":[{"id":"answer","kind":"exact_match","weight":1.0,"output_pointer":"","reference_pointer":"/answer"}]})).await.unwrap();
+    let mut snapshot = fixture.state.entity("snapshot", "snapshot").await.unwrap();
+    snapshot["dataset_id"] = group["dataset_id"].clone();
+    fixture.state.put("snapshot", &snapshot).await.unwrap();
+    fixture.body["experiment_group_id"] = json!(group_id);
+    fixture.body["evaluation_suite_id"] = suite["id"].clone();
+    fixture.body["initial_prompt_version_id"] = prompt["current_version_id"].clone();
+    fixture.body.as_object_mut().unwrap().remove("objective");
+    let start = fixture.start().await;
+    let session = fixture.finished(start["id"].as_str().unwrap()).await;
+    assert_eq!(session["status"], "completed", "{session}");
+    for (kind, key) in [
+        ("session", session["id"].as_str().unwrap()),
+        (
+            "workflow",
+            session["frozen_manifest"]["workflow"]["workflow_id"]
+                .as_str()
+                .unwrap(),
+        ),
+        (
+            "task_contract",
+            session["task_contract"]["id"].as_str().unwrap(),
+        ),
+        (
+            "strategy_version",
+            session["strategy"]["id"].as_str().unwrap(),
+        ),
+    ] {
+        let owner:String=sqlx::query_scalar("SELECT group_id FROM group_resources WHERE kind=? AND resource_id=? AND access='owned'").bind(kind).bind(key).fetch_one(&fixture.state.db).await.unwrap();
+        assert_eq!(owner, group_id);
+    }
+    post(app,&format!("/experiment-groups/{group_id}/workspace"),json!({"expected_revision":0,"draft":{"dataset_id":group["dataset_id"],"initial_prompt_text":"next experiment"},"settings":{}})).await;
+    assert_eq!(
+        fixture
+            .state
+            .entity("session", session["id"].as_str().unwrap())
+            .await
+            .unwrap(),
+        session
+    );
+    assert_eq!(
+        fixture.state.entity("snapshot", "snapshot").await.unwrap(),
+        snapshot
+    );
+}
+
+#[tokio::test]
 async fn article_and_json_with_and_without_seed_complete_without_optimizer_holdout_access() {
     for (structured, seed) in [(false, false), (false, true), (true, false), (true, true)] {
         let fixture = Fixture::new(structured, seed, false, false).await;

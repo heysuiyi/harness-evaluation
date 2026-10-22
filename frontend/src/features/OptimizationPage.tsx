@@ -1,39 +1,40 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, FlaskConical, Square } from "lucide-react";
-import { Link } from "react-router-dom";
+import { useWorkspace } from "./workspace/WorkspaceContext";
+import { useEffect, useState } from "react";
+import { ArrowUpRight, Square } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
 import { operatorNames, stageNames } from "./workspace/optimizationLabels";
 import { OptimizationTaskDetails } from "./OptimizationTaskDetails";
 import {
-  api,
   dateTime,
   message,
   number,
   post,
-  projectPath,
   shortId,
   stringify,
 } from "../api/client";
-import type { Connector, Optimization, Prompt, Run } from "../api/types";
+import type { Optimization } from "../api/types";
 import { useResource } from "../api/useResource";
 import {
   activeStatuses,
   Empty,
   ErrorNotice,
-  Field,
   Loading,
   Modal,
   PageHeader,
-  Panel,
   StatusBadge,
 } from "../components/ui";
 
 export function OptimizationPage() {
+  const [params] = useSearchParams();
+  const { groupPath } = useWorkspace();
   const sessions = useResource<Optimization[]>(
-    `${projectPath}/optimization-sessions`,
+    `${groupPath}/optimization-sessions`,
     [],
   );
-  const [create, setCreate] = useState(false);
-  const [selectedId, setSelectedId] = useState("");
+  const [selectedId, setSelectedId] = useState(params.get("session") || "");
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const visible = sessions.data.filter(item => (!status || item.status === status) && (item.id + " " + (item.objective || "")).toLowerCase().includes(search.toLowerCase()));
   const selected = sessions.data.find((item) => item.id === selectedId);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -50,7 +51,7 @@ export function OptimizationPage() {
     setBusy(true);
     setError("");
     try {
-      await post(`/optimization-sessions/${selected.id}/cancel`);
+      await post(`${groupPath}/optimization-sessions/${selected.id}/cancel`);
       await sessions.refresh();
     } catch (cause) {
       setError(message(cause));
@@ -63,7 +64,7 @@ export function OptimizationPage() {
     setBusy(true);
     setError("");
     try {
-      await post(`/optimization-sessions/${selected.id}/resume`, {
+      await post(`${groupPath}/optimization-sessions/${selected.id}/resume`, {
         expected_revision: selected.revision,
         preparation_hash: selected.preparation_hash,
       });
@@ -77,109 +78,11 @@ export function OptimizationPage() {
   return (
     <>
       <PageHeader title="实验记录">
-        <button className="button" onClick={() => setCreate(true)}>
-          从运行创建
-        </button>
         <Link className="button primary" to="/datasets">准备新实验</Link>
       </PageHeader>
       <ErrorNotice>{sessions.error || error}</ErrorNotice>
-      <Panel
-        title="优化任务"
-        action={<span className="count">{sessions.data.length}</span>}
-      >
-        {sessions.loading ? (
-          <Loading />
-        ) : sessions.data.length ? (
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>任务</th>
-                  <th>模式 / 阶段</th>
-                  <th>基线运行</th>
-                  <th>状态</th>
-                  <th className="align-right">轮次</th>
-                  <th className="align-right">调用</th>
-                  <th className="align-right">分差</th>
-                  <th>决策</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {sessions.data.map((item) => (
-                  <tr key={item.id}>
-                    <td>
-                      <button
-                        className="text-button mono strong"
-                        onClick={() => setSelectedId(item.id)}
-                      >
-                        {shortId(item.id)}
-                      </button>
-                      {(item.objective || item.task_contract?.objective) && <div className="task-objective" title={item.objective || item.task_contract?.objective}>{item.objective || item.task_contract?.objective}</div>}
-                    </td>
-                    <td>
-                      {item.entry_mode === "task" ? "任务优化" : item.mode === "automatic" ? "自动生成" : "手动候选"}
-                      {item.stage && <div className="muted">{stageNames[item.stage] ?? item.stage}</div>}
-                    </td>
-                    <td>
-                      {item.baseline_run_id ? <Link
-                        className="mono"
-                        to={`/runs/${item.baseline_run_id}`}
-                      >
-                        {shortId(item.baseline_run_id)}
-                      </Link> : "—"}
-                    </td>
-                    <td>
-                      <StatusBadge status={item.status} />
-                    </td>
-                    <td className="align-right mono">
-                      {item.rounds_used ?? (item.entry_mode === "task" ? 0 : 1)} / {item.max_rounds}
-                    </td>
-                    <td className="align-right mono">
-                      {item.calls_used} / {item.max_calls}
-                    </td>
-                    <td
-                      className={`align-right mono strong ${(item.improvement ?? 0) > 0 ? "text-success" : ""}`}
-                    >
-                      {typeof item.improvement !== "number"
-                        ? "—"
-                        : `${item.improvement > 0 ? "+" : ""}${item.improvement.toFixed(1)}`}
-                    </td>
-                    <td>
-                      {item.decision ? (
-                        <StatusBadge status={item.decision} />
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td>
-                      <button
-                        className="icon-button"
-                        onClick={() => setSelectedId(item.id)}
-                        aria-label="优化详情"
-                      >
-                        <ArrowUpRight size={16} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <Empty>暂无优化任务</Empty>
-        )}
-      </Panel>
-      {create && (
-        <CreateOptimizationModal
-          onClose={() => setCreate(false)}
-          onCreated={async (session) => {
-            setCreate(false);
-            await sessions.refresh();
-            setSelectedId(session.id);
-          }}
-        />
-      )}
+      <div className="management-tools"><input aria-label="搜索实验" placeholder="搜索实验 ID" value={search} onChange={e => setSearch(e.target.value)} /><select aria-label="实验状态" value={status} onChange={e => setStatus(e.target.value)}><option value="">全部状态</option><option value="running">运行中</option><option value="completed">已完成</option><option value="failed">失败</option><option value="cancelled">已取消</option><option value="waiting_auth">待授权</option></select></div>
+      {sessions.loading ? <Loading /> : visible.length ? <div className="management-records">{visible.map(item => <button className="management-record" key={item.id} onClick={() => setSelectedId(item.id)}><span><strong>{shortId(item.id)}</strong><small>{dateTime(item.created_at)} · {item.calls_used} 次调用</small></span><StatusBadge status={item.status} /></button>)}</div> : <Empty>暂无匹配实验</Empty>}
       {selected && (
         <Modal
           title={`优化 ${shortId(selected.id)}`}
@@ -432,266 +335,5 @@ export function OptimizationPage() {
         </Modal>
       )}
     </>
-  );
-}
-
-function CreateOptimizationModal({
-  onClose,
-  onCreated,
-}: {
-  onClose: () => void;
-  onCreated: (session: Optimization) => Promise<void>;
-}) {
-  const runs = useResource<Run[]>(`${projectPath}/runs`, []);
-  const prompts = useResource<Prompt[]>(`${projectPath}/prompts`, []);
-  const connectors = useResource<Connector[]>(`${projectPath}/connectors`, []);
-  const baselines = runs.data.filter(
-    (run) =>
-      run.status === "completed" &&
-      run.sample_scope !== "test_only" &&
-      run.prompt_optimizable !== false &&
-      run.evaluation_validity === "valid" &&
-      connectors.data.some(
-        (connector) =>
-          connector.id === run.connector_id && connector.accepts_prompt && connector.enabled !== false,
-      ),
-  );
-  const optimizers = connectors.data.filter(
-    (connector) =>
-      ["private_http", "openai_oauth", "chat_completions"].includes(connector.type) &&
-      connector.accepts_prompt,
-  );
-  const [mode, setMode] = useState("manual");
-  const [baselineId, setBaselineId] = useState("");
-  const [candidateId, setCandidateId] = useState("");
-  const [optimizerId, setOptimizerId] = useState("");
-  const [rounds, setRounds] = useState(3);
-  const [calls, setCalls] = useState(100);
-  const [improvement, setImprovement] = useState(2);
-  const [patience, setPatience] = useState(2);
-  const [target, setTarget] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const key = useRef(crypto.randomUUID());
-  const selectedBaseline = baselineId || baselines[0]?.id || "";
-  const selectedOptimizer = optimizerId || optimizers[0]?.id || "";
-  const baseline = baselines.find((run) => run.id === selectedBaseline);
-  const candidatePrompts = prompts.data.filter((prompt) =>
-    prompt.versions.some(
-      (version) => version.id === baseline?.prompt_version_id,
-    ),
-  );
-  async function submit(event: React.FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      const result = await api<Optimization>(
-        `${projectPath}/optimization-sessions`,
-        {
-          method: "POST",
-          headers: { "Idempotency-Key": key.current },
-          body: JSON.stringify({
-            mode:
-              mode === "automatic"
-                ? "automatic"
-                : "manual_candidate_validation",
-            baseline_run_id: selectedBaseline,
-            max_calls: calls,
-            min_improvement: improvement,
-            ...(mode === "automatic"
-              ? {
-                  optimizer_connector_id: selectedOptimizer,
-                  max_rounds: rounds,
-                  patience,
-                  ...(target ? { target_score: Number(target) } : {}),
-                }
-              : { candidate_version_id: candidateId, max_rounds: 1 }),
-          }),
-        },
-      );
-      await onCreated(result);
-    } catch (cause) {
-      setError(message(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <Modal title="新建优化会话" onClose={onClose}>
-      <form
-        onSubmit={(event) => void submit(event)}
-        onChange={() => {
-          key.current = crypto.randomUUID();
-        }}
-      >
-        <div className="modal-body">
-          <ErrorNotice>
-            {error || runs.error || prompts.error || connectors.error}
-          </ErrorNotice>
-          <Field label="模式">
-            <select
-              value={mode}
-              onChange={(event) => setMode(event.target.value)}
-            >
-              <option value="manual">手动候选</option>
-              <option value="automatic">自动生成</option>
-            </select>
-          </Field>
-          <Field label="基线运行">
-            <select
-              required
-              value={selectedBaseline}
-              onChange={(event) => {
-                setBaselineId(event.target.value);
-                setCandidateId("");
-              }}
-            >
-              <option value="" disabled>
-                {runs.loading || connectors.loading
-                  ? "加载中"
-                  : baselines.length
-                    ? "选择基线"
-                    : "无可验证基线"}
-              </option>
-              {baselines.map((run) => (
-                <option key={run.id} value={run.id}>
-                  {shortId(run.id)} ·{" "}
-                  {run.score === null ? "—" : run.score.toFixed(1)} 分
-                </option>
-              ))}
-            </select>
-          </Field>
-          {mode === "manual" ? (
-            <Field label="候选提示词版本">
-              <select
-                required
-                value={candidateId}
-                onChange={(event) => setCandidateId(event.target.value)}
-              >
-                <option value="" disabled>
-                  选择候选版本
-                </option>
-                {candidatePrompts.map((prompt) => (
-                  <optgroup label={prompt.name} key={prompt.id}>
-                    {[...prompt.versions]
-                      .filter(
-                        (version) => version.id !== baseline?.prompt_version_id,
-                      )
-                      .sort((a, b) => b.number - a.number)
-                      .map((version) => (
-                        <option key={version.id} value={version.id}>
-                          {prompt.name} · v{version.number}
-                        </option>
-                      ))}
-                  </optgroup>
-                ))}
-              </select>
-            </Field>
-          ) : (
-            <>
-              <Field label="优化器">
-                <select
-                  required
-                  value={selectedOptimizer}
-                  onChange={(event) => setOptimizerId(event.target.value)}
-                >
-                  <option value="" disabled>
-                    {optimizers.length ? "选择优化器" : "无可用模型连接器"}
-                  </option>
-                  {optimizers.map((connector) => (
-                    <option key={connector.id} value={connector.id}>
-                      {connector.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <div className="form-grid">
-                <Field label="轮次上限">
-                  <input
-                    type="number"
-                    min="1"
-                    max="20"
-                    required
-                    value={rounds}
-                    onChange={(event) => {
-                      const next = Number(event.target.value);
-                      setRounds(next);
-                      setPatience((value) =>
-                        Math.min(value, Math.max(next, 1)),
-                      );
-                    }}
-                  />
-                </Field>
-                <Field label="连续无改善轮次">
-                  <input
-                    type="number"
-                    min="1"
-                    max={rounds}
-                    required
-                    value={patience}
-                    onChange={(event) =>
-                      setPatience(Number(event.target.value))
-                    }
-                  />
-                </Field>
-              </div>
-              <Field label="目标分数">
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                  value={target}
-                  onChange={(event) => setTarget(event.target.value)}
-                />
-              </Field>
-            </>
-          )}
-          <div className="form-grid">
-            <Field label="调用次数上限">
-              <input
-                type="number"
-                required
-                min="1"
-                max="100000"
-                value={calls}
-                onChange={(event) => setCalls(Number(event.target.value))}
-              />
-            </Field>
-            <Field label="最小改善分数">
-              <input
-                type="number"
-                required
-                min="0"
-                max="100"
-                step="0.1"
-                value={improvement}
-                onChange={(event) => setImprovement(Number(event.target.value))}
-              />
-            </Field>
-          </div>
-        </div>
-        <div className="modal-footer">
-          <span />
-          <div>
-            <button type="button" className="button" onClick={onClose}>
-              取消
-            </button>
-            <button
-              className="button primary"
-              disabled={
-                busy ||
-                !selectedBaseline ||
-                (mode === "automatic" ? !selectedOptimizer : !candidateId)
-              }
-            >
-              <FlaskConical size={15} />
-              {busy ? "创建中" : "启动会话"}
-            </button>
-          </div>
-        </div>
-      </form>
-    </Modal>
   );
 }

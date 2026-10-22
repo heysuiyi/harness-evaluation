@@ -189,7 +189,8 @@ impl AppState {
         let version_id = id();
         let mut suite = json!({"id":version_id,"version_id":version_id,"version":1,"name":name,"weights":weights,"length_range":[minimum,maximum],"judge":judge,"missing_reference_policy":"comparison_unavailable","aggregation":"macro_all_expected_samples","created_at":now()});
         suite["hash"] = json!(hash(&suite));
-        self.put("evaluation_suite", &suite).await?;
+        self.put_group_resource("evaluation_suite", &suite, &body)
+            .await?;
         Ok(suite)
     }
 
@@ -972,7 +973,8 @@ impl AppState {
         let key = id();
         let mut suite = json!({"id":key,"version_id":key,"version":1,"schema_version":2,"name":name,"metrics":metrics,"weights":weights,"judge":judge,"calibration_status":if semantic {"unverified"} else {"deterministic"},"missing_reference_policy":"comparison_unavailable","aggregation":"macro_per_applicable_metric","created_at":now()});
         suite["hash"] = json!(hash(&suite));
-        self.put("evaluation_suite", &suite).await?;
+        self.put_group_resource("evaluation_suite", &suite, &body)
+            .await?;
         Ok(suite)
     }
 

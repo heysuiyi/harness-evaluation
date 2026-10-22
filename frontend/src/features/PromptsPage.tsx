@@ -1,3 +1,4 @@
+import { useWorkspace } from "./workspace/WorkspaceContext";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -14,7 +15,6 @@ import {
   dateTime,
   message,
   post,
-  projectPath,
   shortId,
   number,
   stringify,
@@ -33,9 +33,10 @@ import {
 } from "../components/ui";
 
 export function PromptsPage() {
+  const { groupPath } = useWorkspace();
   const [params] = useSearchParams();
   const requestedVersion = params.get("version") ?? "";
-  const prompts = useResource<Prompt[]>(`${projectPath}/prompts`, []);
+  const prompts = useResource<Prompt[]>(`${groupPath}/prompts`, []);
   const [promptId, setPromptId] = useState("");
   const prompt =
     prompts.data.find((item) => item.id === promptId) ??
@@ -74,7 +75,7 @@ export function PromptsPage() {
     setError("");
     try {
       const result = await post<PromptVersion>(
-        `/prompts/${prompt.id}/versions`,
+        `${groupPath}/prompts/${prompt.id}/versions`,
         { content, change_reason: reason, parent_id: version.id },
       );
       await prompts.refresh();
@@ -91,7 +92,7 @@ export function PromptsPage() {
     setBusy(true);
     setError("");
     try {
-      await post<Prompt>(`/prompts/${prompt.id}/activations`, {
+      await post<Prompt>(`${groupPath}/prompts/${prompt.id}/activations`, {
         version_id: version.id,
         expected_current_version_id: prompt.current_version_id,
         reason: activationReason,
@@ -109,15 +110,24 @@ export function PromptsPage() {
       setBusy(false);
     }
   }
+  async function copyToGroup() {
+    if (!prompt || !version || busy) return;
+    setBusy(true); setError("");
+    try {
+      const copy = await post<Prompt>(`${groupPath}/prompts`, { name: prompt.name, source_version_id: version.id });
+      await prompts.refresh(); setPromptId(copy.id); setVersionId(copy.current_version_id);
+    } catch(cause) { setError(message(cause)); } finally { setBusy(false); }
+  }
   const rollback =
     !!current && !!version && (version.number ?? 0) < (current.number ?? 0);
   return (
     <>
-      <PageHeader title="提示词">
+      <PageHeader title="提示词版本">
+        {prompt?.group_access === "historical" && <button className="button" disabled={busy} onClick={() => void copyToGroup()}>复制到当前实验组</button>}
         <button
           className="button primary"
           onClick={() => void save()}
-          disabled={!dirty || busy || !reason.trim()}
+          disabled={prompt?.group_access === "historical" || !dirty || busy || !reason.trim()}
         >
           <Save size={15} />
           {busy ? "保存中" : "保存新版本"}
@@ -210,7 +220,7 @@ export function PromptsPage() {
                           setActivationReason("");
                           setActivation(true);
                         }}
-                        disabled={dirty}
+                        disabled={dirty || prompt.group_access === "historical"}
                       >
                         {rollback ? (
                           <RotateCcw size={14} />
@@ -224,6 +234,7 @@ export function PromptsPage() {
                 }
               >
                 <textarea
+                  readOnly={prompt.group_access === "historical"}
                   aria-label="提示词内容"
                   className="code-editor prompt-editor"
                   value={content}

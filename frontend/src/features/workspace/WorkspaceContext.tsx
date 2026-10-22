@@ -1,12 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { api, ApiError, message, post, projectPath } from "../../api/client";
+import { api, ApiError, message, post } from "../../api/client";
 import type { Optimization } from "../../api/types";
 import { useResource } from "../../api/useResource";
 import { normalizeWorkspace, patchDraft, workspacePayload } from "./workspaceState";
 import type { WorkspaceDraft, WorkspaceRecord, WorkspaceSettings } from "./workspaceState";
 
+import type { ExperimentGroup } from "./ExperimentGroups";
+
 interface WorkspaceValue {
+  group: ExperimentGroup;
+  groupPath: string;
   draft: WorkspaceDraft;
   settings: WorkspaceSettings;
   loading: boolean;
@@ -24,9 +28,10 @@ interface WorkspaceValue {
   refreshSession: () => Promise<void>;
 }
 const Context = createContext<WorkspaceValue | null>(null);
-const endpoint = projectPath + "/workspace";
 
-export function WorkspaceProvider({ children }: { children: ReactNode }) {
+export function WorkspaceProvider({ children, group }: { children: ReactNode; group: ExperimentGroup }) {
+  const groupPath = `/experiment-groups/${group.id}`;
+  const endpoint = groupPath + "/workspace";
   const [record, setRecord] = useState(() => normalizeWorkspace({}));
   const current = useRef(record);
   const acknowledged = useRef(record);
@@ -63,7 +68,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     } finally {
       if (mounted.current && version === loadVersion.current) setLoading(false);
     }
-  }, []);
+  }, [endpoint]);
   const flush = useCallback(function persist(): Promise<void> {
     if (pendingSave.current) return pendingSave.current;
     if (!mounted.current || !ready.current || blocked.current) return Promise.resolve();
@@ -112,7 +117,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     })();
     pendingSave.current = operation.finally(() => { pendingSave.current = null; });
     return pendingSave.current;
-  }, []);
+  }, [endpoint]);
   const saveWorkspace = useCallback(async () => {
     clearTimeout(timer.current);
     if (!ready.current || blocked.current) return false;
@@ -164,7 +169,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     else void flush();
   }, [conflict, flush, reloadWorkspace]);
   const session = useResource<Optimization | null>(
-    record.draft.session_id ? "/optimization-sessions/" + record.draft.session_id : null, null,
+    record.draft.session_id ? groupPath + "/optimization-sessions/" + record.draft.session_id : null, null,
   );
   const running = session.data &&
     ["created", "queued", "running", "cancelling", "waiting_auth"].includes(session.data.status);
@@ -180,7 +185,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => { disposed = true; clearTimeout(pollTimer); };
   }, [running, session.refresh]);
   return <Context.Provider value={{
-    draft: record.draft, settings: record.settings, loading, saving, error, conflict,
+    group, groupPath, draft: record.draft, settings: record.settings, loading, saving, error, conflict,
     updateDraft, updateSettings, reloadWorkspace, retrySave, saveWorkspace,
     session: session.data, sessionLoading: session.loading,
     sessionError: session.error, refreshSession: session.refresh,

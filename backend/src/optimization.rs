@@ -24,6 +24,7 @@ fn validate_optimization_workflow(manifest: &Value) -> Result<()> {
 
 impl AppState {
     pub async fn new_session(&self, body: Value, key: Option<&str>) -> Result<Value> {
+        self.validate_group_request(&body).await?;
         match body["mode"].as_str().unwrap_or("manual") {
             "automatic" if body.get("snapshot_id").is_some() => {
                 self.new_task_session(body, key).await

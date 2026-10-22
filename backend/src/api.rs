@@ -40,7 +40,7 @@ fn summary(mut value: Value) -> Value {
     value
 }
 
-fn session_view(mut value: Value) -> Value {
+pub(crate) fn session_view(mut value: Value) -> Value {
     for key in [
         "frozen_manifest",
         "execution_samples",
@@ -112,14 +112,9 @@ pub async fn datasets(
     Path(p): Path<String>,
 ) -> Result<Json<Vec<Value>>> {
     project(&p)?;
-    let mut datasets = s.list("dataset").await?;
-    if !datasets
-        .iter()
-        .any(|item| item["id"] == crate::data_workspace::UNGROUPED_ID)
-    {
-        datasets.insert(0, crate::data_workspace::empty_ungrouped());
-    }
-    Ok(Json(datasets.into_iter().map(summary).collect()))
+    Ok(Json(
+        s.list("dataset").await?.into_iter().map(summary).collect(),
+    ))
 }
 pub async fn create_dataset(
     State(s): State<AppState>,
@@ -181,7 +176,7 @@ pub async fn snapshot(
     Ok((StatusCode::CREATED, Json(summary(value))))
 }
 
-async fn prompt_detail(s: &AppState, key: &str) -> Result<Value> {
+pub(crate) async fn prompt_detail(s: &AppState, key: &str) -> Result<Value> {
     let mut value = s.entity("prompt", key).await?;
     let mut versions: Vec<_> = s
         .list("prompt_version")
@@ -224,6 +219,7 @@ pub async fn prompt_version(
     Path(key): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<(StatusCode, Json<Value>)> {
+    s.guard_resource_write("prompt", &key, &body).await?;
     Ok((
         StatusCode::CREATED,
         Json(s.create_prompt_version(&key, &body, "manual").await?),
@@ -234,6 +230,7 @@ pub async fn activate(
     Path(key): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>> {
+    s.guard_resource_write("prompt", &key, &body).await?;
     let target = required(&body, "version_id")?;
     let expected = required(&body, "expected_current_version_id")?;
     let reason = required(&body, "reason")?;
@@ -299,6 +296,7 @@ pub async fn workflow_version(
     Path(key): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<(StatusCode, Json<Value>)> {
+    s.guard_resource_write("workflow", &key, &body).await?;
     s.entity("workflow", &key).await?;
     let output = validate_workflow_body(&s, &body).await?;
     let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -320,6 +318,9 @@ async fn validate_workflow_body<'a>(s: &AppState, body: &'a Value) -> Result<&'a
     for node in body["nodes"].as_array().unwrap() {
         if let Some(prompt) = node["prompt_id"].as_str() {
             s.entity("prompt", prompt).await?;
+            if let Some(group) = body["experiment_group_id"].as_str() {
+                s.require_resource(group, "prompt", prompt).await?;
+            }
         }
     }
     Ok(output)
@@ -336,6 +337,9 @@ pub async fn create_workflow(
         return Err(AppError::bad("invalid_name", "工作流名称不能超过 200 字节"));
     }
     let output = validate_workflow_body(&s, &body).await?;
+    if let Some(group) = body["experiment_group_id"].as_str() {
+        s.group(group).await?;
+    }
     let config = json!({"nodes":body["nodes"],"edges":body["edges"],"output_node":output});
     let mut workflow = json!({"id":id(),"name":name,"created_at":now()});
     let version = json!({"id":id(),"number":1,"workflow_id":workflow["id"],"nodes":config["nodes"],"edges":config["edges"],"output_node":output,"hash":hash(&config),"created_at":now()});
@@ -347,6 +351,10 @@ pub async fn create_workflow(
             .bind(value.to_string())
             .bind(value["created_at"].as_str())
             .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(group) = body["experiment_group_id"].as_str() {
+        crate::experiment_groups::own(&mut tx, group, "workflow", workflow["id"].as_str().unwrap())
             .await?;
     }
     tx.commit().await?;
