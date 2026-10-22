@@ -2,7 +2,12 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import { App } from "./app/App";
+import "./app/tokens.css";
 import "./app/styles.css";
+
+document.querySelector('meta[name="theme-color"]')?.setAttribute(
+  "content", getComputedStyle(document.documentElement).getPropertyValue("--surface-navigation").trim(),
+);
 
 const router = createBrowserRouter([{ path: "*", element: <App /> }]);
 
