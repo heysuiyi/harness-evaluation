@@ -62,15 +62,14 @@ function ProjectWorkspace() {
   return <div className="project-app">
     <header className="project-topbar">
       <Link className="project-brand" to="/"><Activity size={20} /><span>harness.</span></Link>
-      <div className="project-breadcrumb"><FolderOpen size={16} /><ExperimentGroupPicker />
-        <ChevronRight size={14} /><strong>{current?.title ?? (isSettings ? "设置" : "工作区")}</strong>
+      <div className="project-breadcrumb"><ChevronRight size={14} /><strong>{current?.title ?? (isSettings ? "设置" : "工作区")}</strong>
       </div>
+      <div className="project-group-controls"><FolderOpen size={16} /><ExperimentGroupPicker /></div>
       <span className="project-save-state" data-tone={error ? "danger" : loading || saving ? "running" : "success"} role="status">{loading ? "加载中" : error ? "未保存" : saving ? "保存中…" : "已保存"}</span>
       <Link to="/settings/prompts" className="button"><Settings2 size={16} />管理</Link>
     </header>
     <div className="project-layout">
       <aside className="project-sidebar">
-        <div className="project-sidebar-label">当前实验组</div>
         <nav aria-label="方案步骤">
           {steps.map((step, index) => <NavLink key={step.to} to={step.to}
             className={({ isActive }) => "project-step " + (isActive ? "active" : "")}>
@@ -118,7 +117,7 @@ function ProjectWorkspace() {
         <Link to={session.status === "completed" ? "/results" : "/optimization"}>
           {session.status === "completed" ? "查看结果" : "查看运行"}<ChevronRight size={13} />
         </Link>
-      </> : <><span>当前实验组</span><span className="muted">{draft.snapshot_id ? "数据已确认" : "等待准备数据"}</span></>}
+      </> : <span className="muted">{draft.snapshot_id ? "数据已确认" : "等待准备数据"}</span>}
       {workspace.sessionError && <span className="text-danger">运行状态读取失败</span>}
     </footer>
   </div>;

@@ -3,11 +3,11 @@
 .project-brand { display: flex; align-items: center; gap: 8px; color: var(--accent); font-size: 20px; font-weight: 700; letter-spacing: -.6px; }
 .project-breadcrumb { display: flex; align-items: center; gap: 10px; flex: 1; color: var(--text-secondary); min-width: 0; }
 .project-breadcrumb strong { color: var(--text-primary); }
+.project-group-controls { display:flex; align-items:center; gap:10px; flex-shrink:0; color:var(--text-secondary); }
 .project-save-state { color: var(--state-text); white-space: nowrap; font-size: 11px; }
 .project-layout { display: grid; grid-template-columns: 184px minmax(0, 1fr); flex: 1; min-height: 0; overflow: hidden; }
 .project-sidebar { background: var(--surface-navigation); border-right: 1px solid var(--border); padding: 28px 12px; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .project-sidebar > * { flex-shrink: 0; }
-.project-sidebar-label { color: var(--text-secondary); font-size: 11px; padding: 0 12px 14px; }
 .project-sidebar nav { display: flex; flex-direction: column; gap: 7px; }
 .project-step { display: flex; align-items: center; gap: 10px; padding: 12px 10px; border-radius: 6px; font-weight: 550; }
 .project-step:hover { background: var(--surface-hover); }
@@ -40,10 +40,10 @@
   .project-topbar { padding: 12px; gap: 12px; flex-wrap: wrap; }
   .project-brand { font-size: 18px; }
   .project-breadcrumb { order: 3; flex-basis: 100%; font-size: 12px; }
+  .project-group-controls { margin-left:auto; }
   .project-save-state { margin-left: auto; }
   .project-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .project-sidebar { padding: 12px; border-right: 0; border-bottom: 1px solid var(--border); max-height: 35dvh; }
-  .project-sidebar-label { display: none; }
   .project-sidebar nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
   .project-content { padding: 22px 12px; }
   .form-grid { grid-template-columns: 1fr; }
@@ -57,3 +57,4 @@
 
 .experiment-group-picker { display:flex; align-items:center; gap:8px; }
 .experiment-group-picker select { width:180px; max-width:24vw; }
+.experiment-group-picker > .button { width:36px; height:36px; flex-shrink:0; }

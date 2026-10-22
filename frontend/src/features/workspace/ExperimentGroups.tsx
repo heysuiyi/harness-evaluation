@@ -50,7 +50,7 @@ export function ExperimentGroupPicker() {
     <select aria-label="实验组" value={context.group.id} disabled={busy || workspace.loading} onChange={e => void switchGroup(e.target.value)}>
       {context.groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
     </select>
-    <button className="button small" aria-label="新建实验组" disabled={busy || workspace.loading} onClick={async () => {
+    <button className="button icon-only" aria-label="新建实验组" disabled={busy || workspace.loading} onClick={async () => {
       const event = new Event("harness:before-group-switch", {cancelable:true});
       if (!window.dispatchEvent(event)) { setError("请先保存当前编辑"); return; }
       if (await workspace.saveWorkspace()) setCreating(true);

@@ -121,7 +121,7 @@ svg {
   flex-shrink: 0;
 }
 :is(.button:not(.icon-only):not([aria-label]), .text-button, .detail-link, .batch-link,
-  .project-brand, .project-breadcrumb, .project-statusbar, .project-statusbar a,
+  .project-brand, .project-breadcrumb, .project-group-controls, .project-statusbar, .project-statusbar a,
   .error-notice, .project-save-error, .task-rule-title, .data-check-status,
   .search-input, .model-list-search, .model-connections > summary,
   .task-prompt-preview > summary, h2, h3) > svg {

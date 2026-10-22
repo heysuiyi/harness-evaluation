@@ -3,8 +3,7 @@
 .management-heading { height:64px; }
 .management-layout { display:grid; grid-template-columns:150px minmax(0,1fr); height:min(580px,calc(100dvh - 106px)); min-height:260px; }
 .management-nav { padding:16px 10px; background:var(--surface-navigation); border-right:1px solid var(--border); overflow:auto; }
-.management-nav h3 { margin:10px 8px 6px; font-size:12px; color:var(--text-primary); font-weight:500; }
-.management-nav h3:not(:first-child) { margin-top:28px; }
+.management-nav h3 { margin:28px 8px 6px; font-size:12px; color:var(--text-primary); font-weight:500; }
 .management-group { margin:0 8px 12px; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .management-nav a,.management-nav > span { display:block; padding:10px 12px; border-radius:5px; font-size:13px; color:inherit; text-decoration:none; }
 .management-nav > span { opacity:.4; }

@@ -30,7 +30,7 @@ export function ManagementDialog({ groupName, returnTo, globalOnly = false }: { 
       <div className="modal-heading management-heading"><h2>管理</h2><button className="icon-button" aria-label="关闭管理" onClick={close}><X size={18} /></button></div>
       <div className="management-layout">
         <nav className="management-nav" aria-label="管理分类">
-          <h3>实验组管理</h3><div className="management-group" title={groupName}>{groupName || "未选择实验组"}</div>
+          <div className="management-group" title={groupName}>{groupName || "未选择实验组"}</div>
           {[["prompts", "提示词版本"], ["history", "实验记录"], ["requests", "请求记录"]].map(([path,label]) => globalOnly ? <span key={path} aria-disabled="true">{label}</span> : <NavLink key={path} to={`/settings/${path}`} replace>{label}</NavLink>)}
           <h3>全局管理</h3><NavLink to="/settings/models" replace>模型管理</NavLink>
         </nav>
