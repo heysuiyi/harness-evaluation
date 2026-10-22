@@ -135,4 +135,8 @@ try {
       if (line.trim() === 'verify') { assert.deepEqual(await api(`${groupPath}/runs/${runs.replay.id}/report`), frozen); console.log('Frozen replay report unchanged'); }
     } catch (error) { console.error(error); }
   }
-} finally { await stop(); }
+} finally {
+  await stop();
+  process.stdin.pause();
+  process.stdin.unref?.();
+}
