@@ -1,6 +1,6 @@
 import { Activity, AlertCircle, Check, ChevronRight, FolderOpen, Settings2 } from "lucide-react";
 import { Link, Navigate, NavLink, Route, Routes, useLocation } from "react-router-dom";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { DatasetsPage } from "../features/DatasetsPage";
 import { RunDetailPage } from "../features/RunsPage";
 import { TaskDefinitionPage, TaskExecutionPage, ResultsPage } from "../features/workspace/TaskWorkspacePages";
@@ -14,7 +14,7 @@ import "./workspace-shell.css";
 
 const steps = [
   { to: "/datasets", title: "数据准备" },
-  { to: "/task", title: "目标与标准" },
+  { to: "/task", title: "提示词与标准" },
   { to: "/optimization", title: "优化" },
   { to: "/results", title: "结果复核" },
 ];
@@ -31,6 +31,8 @@ function InitialRoute() {
 }
 function ProjectWorkspace() {
   const location = useLocation();
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { bodyRef.current?.scrollTo(0, 0); }, [location.pathname]);
   const workspace = useWorkspace();
   const { draft, session, loading, saving, error, conflict } = workspace;
   const current = steps.find(item => item.to === location.pathname);
@@ -43,7 +45,7 @@ function ProjectWorkspace() {
     session ? statusName(session.status) : "";
   const states = [
     { ready: !!draft.snapshot_id, text: draft.snapshot_id ? "已就绪" : draft.dataset_id ? "待确认" : "未准备" },
-    { ready: draft.standards_confirmed, text: draft.standards_confirmed ? "已确认" : draft.objective ? "草稿待确认" : "未准备" },
+    { ready: draft.standards_confirmed, text: draft.standards_confirmed ? "已确认" : (draft.initial_prompt_text || draft.initial_prompt_version_id) ? "草稿待确认" : "未准备" },
     { ready: sessionIsCurrent && session?.status === "completed", text: sessionIsCurrent || sessionIsActive ? executionState : draft.standards_confirmed ? "可启动" : "待准备" },
     { ready: false, text: sessionIsCurrent && session?.status === "completed" ? "结果已生成" : session && !sessionIsActive ? "有历史结果" : "待结果" },
   ];
@@ -73,7 +75,7 @@ function ProjectWorkspace() {
         </nav>
         <Link className="project-history-link" to="/settings/history">实验记录</Link>
       </aside>
-      <div className="project-body">
+      <div className="project-body" ref={bodyRef}>
         {error && <div className="project-save-error" role="alert">
           <AlertCircle size={16} /><span>{error}</span>
           <div className="panel-actions">

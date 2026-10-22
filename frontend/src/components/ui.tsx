@@ -47,7 +47,7 @@ const statuses: Record<string, string> = {
   unchanged: "无变化",
   business_failed: "业务未通过",
   evaluator_failed: "评分失败",
-  reference_missing: "标杆缺失",
+  reference_missing: "参考答案缺失",
   not_applicable: "不适用",
   profiling: "数据量化中",
   initializing: "提示词初始化中",
@@ -149,18 +149,9 @@ export function Modal({
       ref={ref}
       aria-labelledby={titleId}
       className={`modal ${wide ? "modal-wide" : ""}`}
-      onCancel={onClose}
-      onClick={(event) => {
-        if (event.target === ref.current) {
-          const rect = ref.current.getBoundingClientRect();
-          if (
-            event.clientX < rect.left ||
-            event.clientX > rect.right ||
-            event.clientY < rect.top ||
-            event.clientY > rect.bottom
-          )
-            onClose();
-        }
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
       }}
     >
       <div className="modal-heading">

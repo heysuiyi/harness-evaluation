@@ -56,7 +56,7 @@ async fn capability_endpoint_reports_adapter_contract_and_saved_pool_without_pro
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         capability["roles"],
-        json!(["analyzer", "initializer", "optimizer", "judge"])
+        json!(["target", "analyzer", "initializer", "optimizer", "judge"])
     );
     assert_eq!(capability["limits"]["max_concurrency"], 1);
     assert_eq!(capability["source"], "adapter_contract");
@@ -312,4 +312,195 @@ async fn connector_edit_retains_identity_and_rejects_stale_versions() {
         state.entity("run_snapshot_test", "frozen").await.unwrap()["connector"],
         old
     );
+}
+#[cfg(windows)]
+#[tokio::test]
+async fn imported_models_rotate_credentials_together_without_changing_snapshots() {
+    use axum::{Json, http::HeaderMap, routing::get};
+    let stub = Router::new().route(
+        "/models",
+        get(|headers: HeaderMap| async move {
+            let model = if headers["authorization"] == "Bearer replacement-key" {
+                "new-credential"
+            } else {
+                "old-credential"
+            };
+            Json(json!({"data":[{"id":model}]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/chat/completions", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, stub).await.unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open(dir.path()).await.unwrap();
+    let app = router(state.clone(), dir.path());
+    let body = json!({"type":"chat_completions","provider":"custom","endpoint":endpoint,"api_key":"original-key","models":["a","b","a"]});
+    let (status, imported) = call(&app, "POST", "/projects/local/connectors", body.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{imported}");
+    assert_eq!(imported.as_array().unwrap().len(), 2);
+    assert_eq!(imported[0]["secret_ref"], imported[1]["secret_ref"]);
+    state
+        .put(
+            "frozen_test",
+            &json!({"id":"snapshot","connector":imported[1]}),
+        )
+        .await
+        .unwrap();
+    // A separate account on the same endpoint must not be rotated.
+    let (_, independent) = call(&app, "POST", "/projects/local/connectors", body).await;
+    let first = &imported[0];
+    let path = format!("/connectors/{}", first["id"].as_str().unwrap());
+    let edit = json!({"expected_version_id":first["version_id"],"type":"chat_completions","provider":"custom","name":"a","model":"a","endpoint":endpoint,"api_key":"replacement-key"});
+    // An unsaved replacement must take precedence over a stored credential too.
+    let (_, preview) = call(
+        &app,
+        "POST",
+        "/connectors/models",
+        json!({"connector_id":first["id"],"endpoint":endpoint,"api_key":"replacement-key"}),
+    )
+    .await;
+    assert_eq!(preview[0]["id"], "new-credential");
+    let (status, saved) = call(&app, "POST", &path, edit.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_ne!(saved["secret_ref"], first["secret_ref"]);
+    assert_eq!(
+        call(&app, "POST", &path, edit).await.0,
+        StatusCode::CONFLICT
+    );
+    drop(app);
+    drop(state);
+    let state = AppState::open(dir.path()).await.unwrap();
+    let app = router(state.clone(), dir.path());
+    for model in imported.as_array().unwrap() {
+        let (_, catalog) = call(
+            &app,
+            "POST",
+            "/connectors/models",
+            json!({"connector_id":model["id"],"endpoint":endpoint}),
+        )
+        .await;
+        assert_eq!(catalog[0]["id"], "new-credential");
+    }
+    let (_, catalog) = call(
+        &app,
+        "POST",
+        "/connectors/models",
+        json!({"connector_id":independent[0]["id"],"endpoint":endpoint}),
+    )
+    .await;
+    assert_eq!(catalog[0]["id"], "old-credential");
+    assert_eq!(
+        state.entity("frozen_test", "snapshot").await.unwrap()["connector"],
+        imported[1]
+    );
+    let sibling_path = format!("/connectors/{}", imported[1]["id"].as_str().unwrap());
+    let stale = json!({"expected_version_id":imported[1]["version_id"],"type":"chat_completions","provider":"custom","name":"b","model":"b","endpoint":endpoint});
+    assert_eq!(
+        call(&app, "POST", &sibling_path, stale).await.0,
+        StatusCode::CONFLICT
+    );
+    let (_, unconfigured) = call(
+        &app,
+        "POST",
+        "/projects/local/connectors",
+        json!({
+            "type":"chat_completions","provider":"custom","endpoint":endpoint,"models":["c","d"]
+        }),
+    )
+    .await;
+    let path = format!("/connectors/{}", unconfigured[0]["id"].as_str().unwrap());
+    let (status, _) = call(&app, "POST", &path, json!({
+        "expected_version_id":unconfigured[0]["version_id"],"type":"chat_completions",
+        "provider":"custom","endpoint":endpoint,"name":"c","model":"c","api_key":"replacement-key"
+    })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, catalog) = call(
+        &app,
+        "POST",
+        "/connectors/models",
+        json!({
+            "connector_id":unconfigured[1]["id"],"endpoint":endpoint
+        }),
+    )
+    .await;
+    assert_eq!(catalog[0]["id"], "new-credential");
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_catalog_import_does_not_partially_save_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open(dir.path()).await.unwrap();
+    let app = router(state, dir.path());
+    let before = call(&app, "GET", "/projects/local/connectors", Value::Null)
+        .await
+        .1;
+    let body = json!({"type":"chat_completions","provider":"custom","endpoint":"http://127.0.0.1:9/chat/completions","models":["valid",""]});
+    assert_eq!(
+        call(&app, "POST", "/projects/local/connectors", body)
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        call(&app, "GET", "/projects/local/connectors", Value::Null)
+            .await
+            .1,
+        before
+    );
+}
+#[tokio::test]
+async fn model_visibility_is_versioned_and_survives_configuration_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open(dir.path()).await.unwrap();
+    let app = router(state.clone(), dir.path());
+    let body = json!({"type":"chat_completions","provider":"custom","name":"a","model":"a","endpoint":"http://127.0.0.1:9/chat/completions"});
+    let (_, original) = call(&app, "POST", "/projects/local/connectors", body.clone()).await;
+    let path = format!("/connectors/{}", original["id"].as_str().unwrap());
+    let hide = json!({"expected_version_id":original["version_id"],"enabled":false});
+    let (status, hidden) = call(&app, "POST", &path, hide.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hidden["enabled"], false);
+    assert_eq!(
+        call(&app, "POST", &path, hide).await.0,
+        StatusCode::CONFLICT
+    );
+    let mut edit = body;
+    edit["expected_version_id"] = hidden["version_id"].clone();
+    let (_, edited) = call(&app, "POST", &path, edit).await;
+    assert_eq!(edited["enabled"], false);
+    let (_, shown) = call(
+        &app,
+        "POST",
+        &path,
+        json!({"expected_version_id":edited["version_id"],"enabled":true}),
+    )
+    .await;
+    assert_eq!(shown["enabled"], true);
+}
+#[tokio::test]
+async fn model_timeout_defaults_to_one_hour_and_accepts_hour_on_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open(dir.path()).await.unwrap();
+    let app = router(state, dir.path());
+    for kind in ["chat_completions", "private_http"] {
+        let base = json!({"type":kind,"provider":"custom","name":"long-running","model":"model-a","endpoint":"http://127.0.0.1:9/chat/completions"});
+        let (status, saved) = call(&app, "POST", "/projects/local/connectors", base.clone()).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(saved["timeout_ms"], 3_600_000);
+        let path = format!("/connectors/{}", saved["id"].as_str().unwrap());
+        let mut edit = base.clone();
+        edit["expected_version_id"] = saved["version_id"].clone();
+        edit["timeout_ms"] = json!(3_600_000);
+        let (status, updated) = call(&app, "POST", &path, edit).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(updated["timeout_ms"], 3_600_000);
+        let mut invalid = base;
+        invalid["timeout_ms"] = json!(3_600_001);
+        let (status, error) = call(&app, "POST", "/projects/local/connectors", invalid).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error["error"]["code"], "invalid_timeout");
+    }
 }

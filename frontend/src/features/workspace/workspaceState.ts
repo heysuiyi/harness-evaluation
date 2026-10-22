@@ -4,7 +4,6 @@ export interface WorkspaceDraft {
   dataset_id: string;
   snapshot_id: string;
   dataset_revision: number;
-  objective: string;
   evaluation_suite_id: string;
   initial_prompt_version_id: string;
   initial_prompt_text: string;
@@ -43,7 +42,7 @@ export interface WorkspaceRecord {
   settings: WorkspaceSettings;
 }
 export const emptyDraft: WorkspaceDraft = {
-  dataset_id: "", snapshot_id: "", dataset_revision: 0, objective: "",
+  dataset_id: "", snapshot_id: "", dataset_revision: 0,
   evaluation_suite_id: "", initial_prompt_version_id: "", initial_prompt_text: "",
   standards_confirmed: false, session_id: "",
 };
@@ -54,9 +53,10 @@ export const defaultSettings: WorkspaceSettings = {
   max_dimension_regression: 0, validation_repeats: 2, test_repeats: 3,
 };
 export function normalizeWorkspace(value: Partial<WorkspaceRecord>): WorkspaceRecord {
+  const { objective: _legacyObjective, ...draft } = (value.draft ?? {}) as Partial<WorkspaceDraft> & { objective?: string };
   return {
     revision: value.revision ?? 0,
-    draft: { ...emptyDraft, ...value.draft },
+    draft: { ...emptyDraft, ...draft },
     settings: { ...defaultSettings, ...value.settings },
   };
 }
@@ -65,7 +65,7 @@ export function patchDraft(draft: WorkspaceDraft, patch: Partial<WorkspaceDraft>
     patch = { snapshot_id: "", dataset_revision: 0, ...patch };
   }
   const changesBasis = ([
-    "dataset_id", "snapshot_id", "dataset_revision", "objective", "evaluation_suite_id",
+    "dataset_id", "snapshot_id", "dataset_revision", "evaluation_suite_id",
     "initial_prompt_version_id", "initial_prompt_text", "quality_draft",
   ] as const).some(key => key in patch &&
     JSON.stringify(patch[key], sortedObject) !== JSON.stringify(draft[key], sortedObject));
@@ -84,12 +84,10 @@ export function draftFingerprint(draft: WorkspaceDraft) {
 export function sessionMatchesDraft(session: Optimization | null | undefined, draft: WorkspaceDraft): boolean {
   if (!session || session.entry_mode !== "task" || !draft.standards_confirmed || !draft.snapshot_id) return false;
   const originalId = (session as Optimization & { original_version_id?: string | null }).original_version_id;
-  const seedMatches = draft.initial_prompt_version_id
-    ? originalId === draft.initial_prompt_version_id
-    : session.budget?.preparation === 1;
-  return seedMatches && session.analysis?.dataset_snapshot_id === draft.snapshot_id &&
+  return Boolean(draft.initial_prompt_version_id) && originalId === draft.initial_prompt_version_id &&
+    session.analysis?.dataset_snapshot_id === draft.snapshot_id &&
     session.task_contract?.evaluation_suite_id === draft.evaluation_suite_id &&
-    (session.objective || session.task_contract?.objective) === draft.objective.trim();
+    session.task_contract?.schema_version === 2;
 }
 function sortedObject(_: string, item: unknown): unknown {
   return item && typeof item === "object" && !Array.isArray(item)

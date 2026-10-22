@@ -126,7 +126,7 @@ pub fn import_samples(jsonl: &str, mapping: &Value) -> Result<Vec<Value>> {
         {
             return Err(AppError::bad(
                 "sample_too_large",
-                "单个输入或标杆不能超过 500 KB",
+                "单个输入或参考答案不能超过 500 KB",
             ));
         }
         if sample.get("split").is_none() {

@@ -399,6 +399,20 @@ fn group_bootstrap(candidate: &Value, baseline: &Value) -> Value {
 mod aggregation_tests {
     use super::*;
 
+    #[test]
+    fn prompt_only_contract_renders_without_hidden_instructions() {
+        let contract = crate::task_data::normalize_task_contract(&json!({"bindings": {"article": "/article"}})).unwrap();
+        assert_eq!(contract["schema_version"], 2);
+        assert!(contract.get("objective").is_none());
+        let version = json!({"content": "摘要：{{article}}", "examples": []});
+        let input = json!({"article": "原文"});
+        assert_eq!(render_task_prompt(&version, &input, &json!({}), &contract).unwrap(), "摘要：原文");
+        let legacy = json!({"schema_version": 1, "objective": "旧目标", "bindings": {}});
+        let historical = render_task_prompt(&version, &input, &json!({}), &legacy).unwrap();
+        assert!(historical.contains("固定任务约束"));
+        assert!(historical.contains("旧目标"));
+    }
+
     fn suite(gate: bool) -> Value {
         json!({"schema_version":2,"weights":{"quality":1},"metrics":[{"id":"quality","kind":"exact_match","weight":1,"expected":"ok","hard_gate":gate,"threshold":0.4}]})
     }
@@ -669,6 +683,13 @@ pub(crate) fn render_task_prompt(
         .filter(|e| e["group_key"] != sample["group_key"])
         .map(|e| json!({"input":e["input"],"output":e["reference"]}))
         .collect();
+    if contract["schema_version"] == 2 {
+        return Ok(if examples.is_empty() {
+            content
+        } else {
+            format!("{content}\n参考示例：{}", json!(examples))
+        });
+    }
     let locked = json!({"objective":contract["objective"],"output_schema":contract["output_schema"],
         "requirements":contract["requirements"].as_array().into_iter().flatten().map(|r| r["description"].clone()).collect::<Vec<_>>()});
     Ok(format!(
@@ -800,6 +821,9 @@ impl AppState {
         } else {
             Value::Null
         };
+        if contract["schema_version"] == 2 && initial.is_null() {
+            return Err(AppError::bad("missing_initial_prompt", "请填写或选择初始提示词"));
+        }
         let strategy = if let Some(key) = body["strategy_version_id"].as_str() {
             self.entity("strategy_version", key).await?
         } else {

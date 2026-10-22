@@ -14,7 +14,7 @@ const featureNames: Record<string, string> = {
   json_depth: "JSON 深度",
   leaf_count: "叶子字段",
   array_items: "数组元素",
-  reference_leaf_count: "标杆字段",
+  reference_leaf_count: "参考答案字段",
   missing_bindings: "缺失绑定",
   input_schema_valid: "输入结构",
 };
@@ -32,7 +32,7 @@ export function OptimizationTaskDetails({ session }: { session: Optimization }) 
   const failures = (evaluation?.samples ?? []).filter((sample) => sample.error || sample.evaluation_error || sample.score !== null && sample.score < 100);
   return <div className="task-details stack">
     <dl className="detail-list">
-      <div><dt>任务目标</dt><dd>{session.objective || session.task_contract?.objective || "—"}</dd></div>
+      {(session.objective || session.task_contract?.objective) && <div><dt>历史任务目标</dt><dd>{session.objective || session.task_contract?.objective}</dd></div>}
       <div><dt>策略</dt><dd>{session.strategy?.mode === "fixed" ? "固定" : "自动路由"} · {session.strategy?.operators.map((item) => operatorNames[item] ?? item).join("、") || "—"}</dd></div>
       <div><dt>评估校准</dt><dd><StatusBadge status={session.calibration_status || "uncalibrated"} /></dd></div>
       <div><dt>首个生成批次</dt><dd>{runId ? <Link to={`/runs/${runId}`}>{shortId(runId)}</Link> : "—"}</dd></div>

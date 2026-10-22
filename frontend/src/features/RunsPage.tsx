@@ -292,7 +292,7 @@ function CreateRunModal({
     )[0]?.id ||
     "";
   const selectedPrompt = promptId || prompts.data[0]?.current_version_id || "";
-  const targetConnectors = connectors.data.filter((item) => item.type === "replay" || !item.pools || item.pools.includes("target"));
+  const targetConnectors = connectors.data.filter(item => item.enabled !== false);
   const selectedConnector =
     connectorId ||
     targetConnectors.find((item) => item.type === "replay")?.id ||

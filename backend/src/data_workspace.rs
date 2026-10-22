@@ -8,6 +8,12 @@ use serde_json::{Value, json};
 use sqlx::{Row, Sqlite, Transaction};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+pub(crate) const UNGROUPED_ID: &str = "local-ungrouped";
+
+pub(crate) fn empty_ungrouped() -> Value {
+    json!({"id":UNGROUPED_ID,"name":"未分组","is_ungrouped":true,"revision":0,"sample_count":0,"samples":[],"created_at":now()})
+}
+
 pub(crate) async fn parse_inputs(body: Value) -> Result<Vec<Value>> {
     if body.get("documents").is_some() {
         if body.get("jsonl").is_some() || body.get("field_mapping").is_some() {
@@ -79,10 +85,28 @@ pub async fn append_inputs(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>> {
     let expected = revision(&body)?;
+    let kind = body["content_kind"].as_str().unwrap_or("input").to_owned();
+    if kind != "input" {
+        return Err(AppError::bad("content_kind", "独立标杆已移除，请使用输入数据及对应预期答案"));
+    }
+    let explicit_kind = body.get("content_kind").is_some();
     let additions = parse_inputs(body).await?;
+    if explicit_kind
+        && additions.iter().any(|sample| {
+            sample["target"]
+                .as_object()
+                .is_some_and(|target| !target.is_empty())
+        })
+    {
+        return Err(AppError::bad(
+            "mixed_content",
+            "单次导入只能包含一种数据，参考答案请单独编辑",
+        ));
+    }
     let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     let mut dataset = read_entity(&mut tx, "dataset", &key)
         .await?
+        .or_else(|| (key == UNGROUPED_ID).then(empty_ungrouped))
         .ok_or_else(AppError::missing)?;
     check_revision(&dataset, expected)?;
     let mut samples = dataset["samples"].as_array().cloned().unwrap_or_default();
@@ -93,6 +117,56 @@ pub async fn append_inputs(
     put_entity(&mut tx, "dataset", &dataset).await?;
     tx.commit().await?;
     Ok(Json(dataset))
+}
+
+pub async fn move_item(
+    State(s): State<AppState>,
+    Path(key): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    let expected = revision(&body)?;
+    let destination = validation::required(&body, "destination_id")?;
+    if destination == key {
+        return Err(AppError::bad("same_group", "请选择其他分组"));
+    }
+    let destination_revision = body["destination_revision"]
+        .as_u64()
+        .ok_or_else(|| AppError::bad("expected_revision", "缺少目标分组修订"))?;
+    let field = match body["content_kind"].as_str() {
+        Some("input") => "samples",
+        _ => return Err(AppError::bad("content_kind", "独立标杆已移除，请使用输入数据及对应预期答案")),
+    };
+    let item_id = validation::required(&body, "item_id")?;
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
+    let mut source = read_entity(&mut tx, "dataset", &key)
+        .await?
+        .ok_or_else(AppError::missing)?;
+    let mut target = read_entity(&mut tx, "dataset", destination)
+        .await?
+        .or_else(|| (destination == UNGROUPED_ID).then(empty_ungrouped))
+        .ok_or_else(AppError::missing)?;
+    check_revision(&source, expected)?;
+    check_revision(&target, destination_revision)?;
+    let mut source_items = source[field].as_array().cloned().unwrap_or_default();
+    let index = source_items
+        .iter()
+        .position(|item| item["id"] == item_id)
+        .ok_or_else(|| AppError::bad("item_missing", "数据不在当前分组中"))?;
+    let mut target_items = target[field].as_array().cloned().unwrap_or_default();
+    if target_items.iter().any(|item| item["id"] == item_id) {
+        return Err(AppError::bad("duplicate_item", "目标分组存在相同 ID"));
+    }
+    target_items.push(source_items.remove(index));
+    target_items = validation::import_samples(&json!(target_items).to_string(), &Value::Null)?;
+    source[field] = json!(source_items);
+    target[field] = json!(target_items);
+    for (dataset, revision) in [(&mut source, expected), (&mut target, destination_revision)] {
+        let samples = dataset["samples"].as_array().cloned().unwrap_or_default();
+        updated(dataset, samples, revision);
+        put_entity(&mut tx, "dataset", dataset).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(source))
 }
 
 pub async fn pair_references(
@@ -106,12 +180,15 @@ pub async fn pair_references(
         if body.get("references").is_some() {
             return Err(AppError::bad(
                 "mixed_import",
-                "文档标杆与 JSON 标杆不能同时提交",
+                "文档参考答案与 JSON 参考答案不能同时提交",
             ));
         }
         let field = validation::required(&body, "target_field")?.to_owned();
         if field.len() > 200 {
-            return Err(AppError::bad("target_field", "标杆字段不能超过 200 字节"));
+            return Err(AppError::bad(
+                "target_field",
+                "参考答案字段不能超过 200 字节",
+            ));
         }
         let documents = documents
             .as_array()
@@ -137,7 +214,10 @@ pub async fn pair_references(
             .ok_or_else(|| AppError::bad("references", "references 须为数组"))?
     };
     if references.is_empty() || references.len() > 10_000 {
-        return Err(AppError::bad("references", "每次配对需要 1–10000 条标杆"));
+        return Err(AppError::bad(
+            "references",
+            "每次配对需要 1–10000 条参考答案",
+        ));
     }
     let mut seen = HashSet::new();
     for reference in &references {
@@ -165,7 +245,9 @@ pub async fn pair_references(
         let sample = samples
             .iter_mut()
             .find(|sample| sample["id"] == reference["sample_id"])
-            .ok_or_else(|| AppError::bad("sample_not_found", "标杆指定的样本不存在于当前数据集"))?;
+            .ok_or_else(|| {
+                AppError::bad("sample_not_found", "参考答案指定的样本不存在于当前数据集")
+            })?;
         if document_mode {
             // A document fills the explicitly selected field; other reference fields remain.
             for (field, value) in reference["target"].as_object().unwrap() {
@@ -319,7 +401,7 @@ pub async fn prepare(
             .as_object()
             .is_none_or(|target| target.is_empty())
     }) {
-        warnings.push("部分样本没有标杆，能否评估取决于后续质量标准");
+        warnings.push("部分样本没有参考答案，能否评估取决于后续质量标准");
     }
     updated(&mut dataset, samples.clone(), expected);
     let snapshot_id = id();

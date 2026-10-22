@@ -34,7 +34,7 @@ const templates: Record<string, { label: string; config: Record<string, unknown>
     { id: "JSON", kind: "json_valid", weight: 0.2, hard_gate: true },
     { id: "结构", kind: "json_schema", schema: { type: "object" }, weight: 0.8, hard_gate: true },
   ] } },
-  reference: { label: "JSON 标杆比较", config: { schema_version: 2, metrics: [
+  reference: { label: "JSON 参考答案比较", config: { schema_version: 2, metrics: [
     { id: "JSON", kind: "json_valid", weight: 0.2, hard_gate: true },
     { id: "值匹配", kind: "exact_match", output_pointer: "", reference_pointer: "", weight: 0.8 },
   ] } },
@@ -217,7 +217,7 @@ function CreateSuiteModal({
               <option value="">确定性规则</option>
               {connectors.data
                 .filter((connector) =>
-                  ["private_http", "openai_oauth", "chat_completions"].includes(connector.type),
+                  connector.enabled !== false && ["private_http", "openai_oauth", "chat_completions"].includes(connector.type),
                 )
                 .map((connector) => (
                   <option key={connector.id} value={connector.id}>

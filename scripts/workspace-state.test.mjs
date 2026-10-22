@@ -14,7 +14,7 @@ test('changing dataset clears its frozen pointer and requires standard confirmat
 });
 test('confirmed dependencies invalidate while operation history does not', () => {
   const draft = { ...normalizeWorkspace({}).draft, standards_confirmed: true };
-  for (const patch of [{ objective: 'changed' }, { snapshot_id: 'new' },
+  for (const patch of [{ snapshot_id: 'new' },
     { dataset_revision: 1 }, { evaluation_suite_id: 'suite' },
     { initial_prompt_text: 'seed' }, { initial_prompt_version_id: 'version' }]) {
     assert.equal(patchDraft(draft, patch).standards_confirmed, false);
@@ -40,13 +40,13 @@ test('server key order and revisions do not turn acknowledged content into unsav
 });
 
 test('a terminal experiment only represents the confirmed frozen draft that produced it', () => {
-  const draft = { ...normalizeWorkspace({}).draft, snapshot_id: 'snapshot-a', objective: 'Summarize',
+  const draft = { ...normalizeWorkspace({}).draft, snapshot_id: 'snapshot-a', initial_prompt_version_id: 'generated-seed',
     evaluation_suite_id: 'suite-a', standards_confirmed: true, session_id: 'history' };
   const session = { id: 'history', entry_mode: 'task', status: 'completed', original_version_id: 'generated-seed',
-    objective: 'Summarize', analysis: { dataset_snapshot_id: 'snapshot-a' },
-    task_contract: { evaluation_suite_id: 'suite-a' }, budget: { preparation: 1 } };
+    analysis: { dataset_snapshot_id: 'snapshot-a' },
+    task_contract: { schema_version: 2, evaluation_suite_id: 'suite-a' }, budget: { preparation: 1 } };
   assert.equal(sessionMatchesDraft(session, draft), true);
-  for (const patch of [{ snapshot_id: 'snapshot-b' }, { objective: 'Extract' },
+  for (const patch of [{ snapshot_id: 'snapshot-b' },
     { evaluation_suite_id: 'suite-b' }, { initial_prompt_version_id: 'manual-seed' },
     { standards_confirmed: false }]) {
     assert.equal(sessionMatchesDraft(session, { ...draft, ...patch }), false);
@@ -55,4 +55,10 @@ test('a terminal experiment only represents the confirmed frozen draft that prod
   assert.equal(sessionMatchesDraft(seeded, { ...draft, initial_prompt_version_id: 'manual-seed' }), true);
   assert.equal(sessionMatchesDraft(seeded, draft), false);
   assert.equal(draft.session_id, 'history');
+});
+
+test('legacy objectives are removed from current workspace drafts', () => {
+ const record = normalizeWorkspace({ draft: { objective: 'old hidden instruction' } });
+ assert.equal('objective' in record.draft, false);
+ assert.equal(workspacePayload(record).includes('old hidden instruction'), false);
 });

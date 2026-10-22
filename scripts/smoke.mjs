@@ -229,7 +229,7 @@ try {
   await rejects('/projects/local/dataset-imports', importBody([samples[0], samples[0]]));
   await rejects('/projects/local/dataset-imports', importBody([samples[0], { ...samples[1], group_key: samples[0].group_key, split: 'test' }]));
   await rejects('/projects/local/dataset-imports', importBody([{ ...samples[0], input: { article: '' } }]));
-  assert.equal((await api('/projects/local/datasets')).length, 0);
+  assert.equal((await api('/projects/local/datasets')).filter(item => !item.is_ungrouped).length, 0);
   passed('导入整批校验与来源分组隔离');
 
   const dataset = await api('/projects/local/dataset-imports', { method: 'POST', body: importBody(samples), status: 201 });

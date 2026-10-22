@@ -217,7 +217,7 @@ fn escape_pointer(value: &str) -> String {
 }
 
 pub(crate) fn normalize_task_contract(body: &Value) -> Result<Value> {
-    let objective = required(body, "objective")?;
+    let objective = body["objective"].as_str().unwrap_or("");
     if objective.len() > 100_000 {
         return Err(AppError::bad(
             "invalid_objective",
@@ -349,6 +349,10 @@ pub(crate) fn normalize_task_contract(body: &Value) -> Result<Value> {
         }
     }
     let mut contract = json!({"schema_version":1,"name":body["name"].as_str().unwrap_or("任务契约"),"objective":objective,"input_schema":body["input_schema"],"output_schema":body["output_schema"],"bindings":bindings,"reference_policy":policy,"normalization":normalization,"requirements":requirements,"evaluation_suite_id":body["evaluation_suite_id"],"split_policy":{"group_isolation":true,"test_access":"final_only"}});
+    if objective.trim().is_empty() {
+        contract["schema_version"] = json!(2);
+        contract.as_object_mut().unwrap().remove("objective");
+    }
     contract["hash"] = json!(hash(&contract));
     Ok(contract)
 }

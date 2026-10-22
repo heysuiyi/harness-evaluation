@@ -453,13 +453,13 @@ function CreateOptimizationModal({
       run.evaluation_validity === "valid" &&
       connectors.data.some(
         (connector) =>
-          connector.id === run.connector_id && connector.accepts_prompt,
+          connector.id === run.connector_id && connector.accepts_prompt && connector.enabled !== false,
       ),
   );
   const optimizers = connectors.data.filter(
     (connector) =>
       ["private_http", "openai_oauth", "chat_completions"].includes(connector.type) &&
-      connector.accepts_prompt && (!connector.pools || connector.pools.includes("optimizer")),
+      connector.accepts_prompt,
   );
   const [mode, setMode] = useState("manual");
   const [baselineId, setBaselineId] = useState("");

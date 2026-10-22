@@ -282,13 +282,17 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
             "/projects/{project}/workspace",
             get(data_workspace::workspace).post(data_workspace::save_workspace),
         )
-        .route("/projects/{project}/datasets", get(api::datasets))
+        .route(
+            "/projects/{project}/datasets",
+            get(api::datasets).post(api::create_dataset),
+        )
         .route(
             "/projects/{project}/dataset-imports",
             post(api::import_dataset),
         )
         .route("/datasets/{id}", get(api::dataset))
         .route("/datasets/{id}/snapshots", post(api::snapshot))
+        .route("/datasets/{id}/move", post(data_workspace::move_item))
         .route(
             "/datasets/{id}/imports",
             post(data_workspace::append_inputs),

@@ -200,22 +200,11 @@ pub(crate) fn connector_capabilities(connector: &Value) -> Value {
     let oauth = connector["type"] == "openai_oauth";
     let model = is_model_connector(connector);
     let pools = connector_pools(connector);
-    let mut roles = Vec::new();
-    if pools
-        .as_array()
-        .is_some_and(|p| p.contains(&json!("target")))
-    {
-        roles.push("target");
-    }
-    if pools
-        .as_array()
-        .is_some_and(|p| p.contains(&json!("optimizer")))
-    {
-        roles.extend(["analyzer", "initializer", "optimizer"]);
-    }
-    if model {
-        roles.push("judge");
-    }
+    let roles = if model {
+        vec!["target", "analyzer", "initializer", "optimizer", "judge"]
+    } else {
+        vec![]
+    };
     json!({
         "connector_id":connector["id"],"provider":if oauth {"openai"} else {connector["provider"].as_str().or(connector["type"].as_str()).unwrap_or("unknown")},
         "protocol":if oauth {"responses_sse"} else if connector["type"] == "chat_completions" {"chat_completions"} else if model {"private_http"} else {"replay"},
@@ -271,7 +260,7 @@ mod tests {
             connector_capabilities(&json!({"type":"openai_oauth","pools":["optimizer"]}));
         assert_eq!(
             capabilities["roles"],
-            json!(["analyzer", "initializer", "optimizer", "judge"])
+            json!(["target", "analyzer", "initializer", "optimizer", "judge"])
         );
         assert_eq!(capabilities["provider_verified"], false);
         assert_eq!(
@@ -315,7 +304,7 @@ mod tests {
             .controlled_call(
                 "session",
                 "owner",
-                "initializer",
+                "unsupported_role",
                 &connector,
                 &json!({"idempotency_key":"a"}),
             )
@@ -743,7 +732,7 @@ impl AppState {
         {
             return Err(AppError::bad(
                 "connector_role_not_allowed",
-                format!("连接器未分配给 {role} 角色所需的模型池"),
+                format!("连接器不支持 {role} 角色"),
             ));
         }
         Ok(())
@@ -786,7 +775,7 @@ impl AppState {
                 .clone()
         };
         let deadline = tokio::time::Instant::now()
-            + Duration::from_millis(connector["timeout_ms"].as_u64().unwrap_or(30_000));
+            + Duration::from_millis(connector["timeout_ms"].as_u64().unwrap_or(3_600_000));
         loop {
             self.check_model_request_active(request).await?;
             let available = {
@@ -1029,7 +1018,7 @@ impl AppState {
             .client
             .post(endpoint)
             .timeout(Duration::from_millis(
-                connector["timeout_ms"].as_u64().unwrap_or(30_000),
+                connector["timeout_ms"].as_u64().unwrap_or(3_600_000),
             ))
             .header(
                 "Idempotency-Key",

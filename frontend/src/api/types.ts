@@ -85,6 +85,8 @@ export interface Workflow {
   versions: WorkflowVersion[];
 }
 export interface Connector {
+  enabled?: boolean;
+  credential_group_id?: string;
   version_id: string;
   secret_ref?: string;
   id: string;

@@ -34,7 +34,7 @@ fn summary(mut value: Value) -> Value {
                     && nodes.iter().all(|n| n["type"] != "http"))
         );
     }
-    for key in ["samples", "manifest", "metrics"] {
+    for key in ["samples", "benchmarks", "manifest", "metrics"] {
         value.as_object_mut().unwrap().remove(key);
     }
     value
@@ -112,10 +112,30 @@ pub async fn datasets(
     Path(p): Path<String>,
 ) -> Result<Json<Vec<Value>>> {
     project(&p)?;
-    Ok(Json(
-        s.list("dataset").await?.into_iter().map(summary).collect(),
-    ))
+    let mut datasets = s.list("dataset").await?;
+    if !datasets
+        .iter()
+        .any(|item| item["id"] == crate::data_workspace::UNGROUPED_ID)
+    {
+        datasets.insert(0, crate::data_workspace::empty_ungrouped());
+    }
+    Ok(Json(datasets.into_iter().map(summary).collect()))
 }
+pub async fn create_dataset(
+    State(s): State<AppState>,
+    Path(p): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    project(&p)?;
+    let name = required(&body, "name")?.trim();
+    if name.len() > 200 {
+        return Err(AppError::bad("name", "分组名称不能超过 200 字节"));
+    }
+    let value = json!({"id":id(),"name":name,"revision":0,"sample_count":0,"samples":[],"created_at":now()});
+    s.put("dataset", &value).await?;
+    Ok((StatusCode::CREATED, Json(summary(value))))
+}
+
 pub async fn import_dataset(
     State(s): State<AppState>,
     Path(p): Path<String>,
@@ -129,7 +149,15 @@ pub async fn import_dataset(
     Ok((StatusCode::CREATED, Json(summary(value))))
 }
 pub async fn dataset(State(s): State<AppState>, Path(key): Path<String>) -> Result<Json<Value>> {
-    let mut value = s.entity("dataset", &key).await?;
+    let mut value = match s.entity("dataset", &key).await {
+        Ok(value) => value,
+        Err(error)
+            if key == crate::data_workspace::UNGROUPED_ID && error.0 == StatusCode::NOT_FOUND =>
+        {
+            crate::data_workspace::empty_ungrouped()
+        }
+        Err(error) => return Err(error),
+    };
     if value.get("revision").is_none() {
         value["revision"] = json!(0);
     }
@@ -338,6 +366,57 @@ pub async fn connector(
     Json(body): Json<Value>,
 ) -> Result<(StatusCode, Json<Value>)> {
     project(&p)?;
+    if let Some(models) = body.get("models") {
+        let models = models
+            .as_array()
+            .filter(|items| !items.is_empty() && items.len() <= 1000)
+            .ok_or_else(|| AppError::bad("invalid_models", "模型列表须包含 1–1000 项"))?;
+        if !matches!(
+            body["type"].as_str(),
+            Some("chat_completions" | "openai_oauth")
+        ) {
+            return Err(AppError::bad("connector_type", "此类型不支持模型目录导入"));
+        }
+        let mut values = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut credential = Value::Null;
+        let credential_group = id();
+        for model in models {
+            let model = model
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| AppError::bad("invalid_model", "模型 ID 无效"))?;
+            if !seen.insert(model) {
+                continue;
+            }
+            let mut input = body.clone();
+            input["name"] = json!(model);
+            input["model"] = json!(model);
+            if !credential.is_null() {
+                input.as_object_mut().unwrap().remove("api_key");
+            }
+            let mut value = build_connector(&s, &input).await?;
+            value["credential_group_id"] = json!(credential_group);
+            if credential.is_null() {
+                credential = value["secret_ref"].clone();
+            }
+            if !credential.is_null() {
+                value["secret_ref"] = credential.clone();
+            }
+            values.push(value);
+        }
+        let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
+        for value in &values {
+            sqlx::query("INSERT INTO entities(id,kind,body,created_at) VALUES(?,'connector',?,?)")
+                .bind(value["id"].as_str())
+                .bind(value.to_string())
+                .bind(value["created_at"].as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        return Ok((StatusCode::CREATED, Json(json!(values))));
+    }
     let value = build_connector(&s, &body).await?;
     s.put("connector", &value).await?;
     Ok((StatusCode::CREATED, Json(value)))
@@ -379,9 +458,9 @@ async fn build_connector(s: &AppState, body: &Value) -> Result<Value> {
         let timeout = body
             .get("timeout_ms")
             .map(Value::as_u64)
-            .unwrap_or(Some(120_000))
-            .filter(|n| (100..=120_000).contains(n))
-            .ok_or_else(|| AppError::bad("invalid_timeout", "timeout_ms 范围为 100–120000"))?;
+            .unwrap_or(Some(3_600_000))
+            .filter(|n| (100..=3_600_000).contains(n))
+            .ok_or_else(|| AppError::bad("invalid_timeout", "timeout_ms 范围为 100–3600000"))?;
         let mut value = json!({"id":id(),"version_id":id(),"name":name,"type":"openai_oauth","account_id":account_id,"model":model,"timeout_ms":timeout,"accepts_prompt":true,"created_at":now()});
         copy_connector_options(&body, &mut value)?;
         s.check_connector_account(&value).await?;
@@ -417,11 +496,11 @@ async fn build_connector(s: &AppState, body: &Value) -> Result<Value> {
             "response_path 仅支持点分字段访问",
         ));
     }
-    let timeout = body["timeout_ms"].as_u64().unwrap_or(30_000);
-    if !(100..=120_000).contains(&timeout) {
+    let timeout = body["timeout_ms"].as_u64().unwrap_or(3_600_000);
+    if !(100..=3_600_000).contains(&timeout) {
         return Err(AppError::bad(
             "invalid_timeout",
-            "timeout_ms 范围为 100–120000",
+            "timeout_ms 范围为 100–3600000",
         ));
     }
     let secret = body.get("secret_env").cloned().unwrap_or(Value::Null);
@@ -783,6 +862,32 @@ pub async fn update_connector(
             "配置已被修改，请重新打开后编辑",
         ));
     }
+    if let Some(enabled) = body.get("enabled") {
+        if !enabled.is_boolean()
+            || body
+                .as_object()
+                .unwrap()
+                .keys()
+                .any(|key| !matches!(key.as_str(), "enabled" | "expected_version_id"))
+        {
+            return Err(AppError::bad(
+                "invalid_model_availability",
+                "模型启用状态无效",
+            ));
+        }
+        let mut value = old.clone();
+        value["enabled"] = enabled.clone();
+        value["version_id"] = json!(id());
+        let changed = sqlx::query("UPDATE entities SET body=? WHERE kind='connector' AND id=? AND json_extract(body,'$.version_id')=?")
+            .bind(value.to_string()).bind(&key).bind(expected).execute(&s.db).await?;
+        if changed.rows_affected() != 1 {
+            return Err(AppError::conflict(
+                "connector_conflict",
+                "配置已被修改，请刷新列表",
+            ));
+        }
+        return Ok(Json(value));
+    }
     if old["type"] == "replay" || old["type"] != body["type"] {
         return Err(AppError::bad("connector_type", "不能修改连接器类型"));
     }
@@ -808,16 +913,49 @@ pub async fn update_connector(
     let mut value = build_connector(&s, &input).await?;
     value["id"] = old["id"].clone();
     value["created_at"] = old["created_at"].clone();
+    if let Some(group) = old.get("credential_group_id") {
+        value["credential_group_id"] = if old["endpoint"] == value["endpoint"] {
+            group.clone()
+        } else {
+            json!(id())
+        };
+    }
+    if let Some(enabled) = old.get("enabled") {
+        value["enabled"] = enabled.clone();
+    }
     if body.get("api_key").is_none() && old["secret_ref"].is_string() {
         value["secret_ref"] = old["secret_ref"].clone();
     }
+    let mut tx = s.db.begin_with("BEGIN IMMEDIATE").await?;
     let changed = sqlx::query("UPDATE entities SET body=? WHERE kind='connector' AND id=? AND json_extract(body,'$.version_id')=?")
-        .bind(value.to_string()).bind(&key).bind(expected).execute(&s.db).await?;
+        .bind(value.to_string()).bind(&key).bind(expected).execute(&mut *tx).await?;
     if changed.rows_affected() != 1 {
         return Err(AppError::conflict(
             "connector_conflict",
             "配置已被修改，请重新打开后编辑",
         ));
     }
+    // Models imported together share a credential. Rotate their current versions
+    // atomically; frozen run manifests continue to reference their original key.
+    if body.get("api_key").is_some()
+        && (old["secret_ref"].is_string() || old["credential_group_id"].is_string())
+        && old["endpoint"] == value["endpoint"]
+    {
+        let siblings = sqlx::query_scalar::<_, String>("SELECT body FROM entities WHERE kind='connector' AND id<>? AND (json_extract(body,'$.secret_ref')=? OR json_extract(body,'$.credential_group_id')=?) AND json_extract(body,'$.endpoint')=?")
+            .bind(&key).bind(old["secret_ref"].as_str()).bind(old["credential_group_id"].as_str()).bind(old["endpoint"].as_str())
+            .fetch_all(&mut *tx).await?;
+        for sibling in siblings {
+            let mut sibling: Value = serde_json::from_str(&sibling).unwrap();
+            sibling["secret_ref"] = value["secret_ref"].clone();
+            sibling.as_object_mut().unwrap().remove("secret_env");
+            sibling["version_id"] = json!(id());
+            sqlx::query("UPDATE entities SET body=? WHERE kind='connector' AND id=?")
+                .bind(sibling.to_string())
+                .bind(sibling["id"].as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
     Ok(Json(value))
 }

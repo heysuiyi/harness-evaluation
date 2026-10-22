@@ -54,6 +54,109 @@ fn path(dataset: &Value, action: &str) -> String {
 }
 
 #[tokio::test]
+async fn ungrouped_import_and_moves_preserve_snapshots_and_check_both_revisions() {
+    let (_dir, state, app) = setup().await;
+    let (status, empty) = request(app.clone(), "GET", "/datasets/local-ungrouped", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty["samples"], json!([]));
+    assert_eq!(state.list("dataset").await.unwrap().len(), 0);
+    let (status, imported) = request(
+        app.clone(),
+        "POST",
+        "/datasets/local-ungrouped/imports",
+        json!({"expected_revision":0,"content_kind":"input","jsonl":inputs(3).to_string()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(imported["name"], "未分组");
+    let (status, prepared) = request(
+        app.clone(),
+        "POST",
+        "/datasets/local-ungrouped/prepare",
+        json!({"expected_revision":1,"split_mode":"auto"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let snapshot_id = prepared["snapshot"]["id"].as_str().unwrap();
+    let frozen = state.entity("snapshot", snapshot_id).await.unwrap();
+    let (_, group) = request(
+        app.clone(),
+        "POST",
+        "/projects/local/datasets",
+        json!({"name":"整理组"}),
+    )
+    .await;
+    let group_id = group["id"].as_str().unwrap();
+    let mut movement = json!({"expected_revision":2,"destination_id":group_id,"destination_revision":1,"content_kind":"input","item_id":"s0"});
+    let (status, _) = request(
+        app.clone(),
+        "POST",
+        "/datasets/local-ungrouped/move",
+        movement.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        state.entity("dataset", "local-ungrouped").await.unwrap()["sample_count"],
+        3
+    );
+    movement["destination_revision"] = json!(0);
+    let (status, moved) = request(
+        app.clone(),
+        "POST",
+        "/datasets/local-ungrouped/move",
+        movement.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(moved["sample_count"], 2);
+    assert!(moved["prepared_snapshot_id"].is_null());
+    let target = state.entity("dataset", group_id).await.unwrap();
+    assert_eq!(target["sample_count"], 1);
+    assert_eq!(
+        target["samples"][0],
+        frozen["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "s0")
+            .unwrap()
+            .clone()
+    );
+    assert_eq!(state.entity("snapshot", snapshot_id).await.unwrap(), frozen);
+    let (status, _) = request(
+        app.clone(),
+        "POST",
+        "/datasets/local-ungrouped/move",
+        movement,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+}
+
+#[tokio::test]
+async fn removed_benchmark_routes_reject_without_mutating_dataset() {
+    let (_dir, state, app) = setup().await;
+    let (status, group) = request(app.clone(), "POST", "/projects/local/datasets", json!({"name":"样本组"})).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(group.get("benchmarks").is_none());
+    let key = group["id"].as_str().unwrap();
+    let before = state.entity("dataset", key).await.unwrap();
+    for operation in ["imports", "move"] {
+        let body = json!({"content_kind":"benchmark","expected_revision":0,"destination_id":"local-ungrouped","destination_revision":0,"item_id":"b0","jsonl":json!({"input":{"article":"unpaired"}}).to_string()});
+        let (status, _) = request(app.clone(), "POST", &path(&group, operation), body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(state.entity("dataset", key).await.unwrap(), before);
+    }
+    let (status, imported) = request(app.clone(), "POST", &path(&group, "imports"), json!({"expected_revision":0,"content_kind":"input","jsonl":inputs(3).to_string()})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(imported["sample_count"], 3);
+    let (status, _) = request(app.clone(), "POST", &path(&group, "imports"), json!({"expected_revision":0,"content_kind":"input","jsonl":inputs(3).to_string()})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn input_only_import_prepare_and_later_reference_edits_keep_snapshot_frozen() {
     let (_dir, state, app) = setup().await;
     let d = dataset(

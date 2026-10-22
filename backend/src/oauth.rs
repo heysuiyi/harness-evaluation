@@ -1286,6 +1286,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reauthentication_replaces_unexpired_token_and_persists_it() {
+        let server = MockServer::start().await;
+        let directory = tempfile::tempdir().unwrap();
+        let manager = server.manager(directory.path());
+        let account = seed_registration(&manager, Utc::now().timestamp() + 3600).await;
+        manager.start_login().await.unwrap();
+        let pending = manager.inner.lock().await.pending.clone().unwrap();
+        server
+            .prepare_tokens(json!({
+                "access_token":"replacement-access-secret",
+                "refresh_token":"replacement-refresh-secret",
+                "id_token":server.signed(json!({"nonce":pending.nonce}))
+            }))
+            .await;
+        manager
+            .complete_callback(
+                &pending.login_id,
+                Some(callback_query(&pending.state, None)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            manager.access_token(&account).await.unwrap(),
+            "replacement-access-secret"
+        );
+        let restored = server.manager(directory.path());
+        assert_eq!(
+            restored.access_token(&account).await.unwrap(),
+            "replacement-access-secret"
+        );
+    }
+
+    #[tokio::test]
     async fn fresh_registration_validates_and_exchanges_exact_redirect_with_issued_client() {
         let server = MockServer::start().await;
         let directory = tempfile::tempdir().unwrap();

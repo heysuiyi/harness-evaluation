@@ -16,7 +16,7 @@ impl AppState {
         };
         let account_id = connector["account_id"].as_str().unwrap_or("");
         let mut stream = ResponseStream::default();
-        let deadline = Duration::from_millis(connector["timeout_ms"].as_u64().unwrap_or(120_000));
+        let deadline = Duration::from_millis(connector["timeout_ms"].as_u64().unwrap_or(3_600_000));
         let result = tokio::time::timeout(deadline, async {
             let token = match self.oauth.access_token(account_id).await {
                 Ok(token) => token,
